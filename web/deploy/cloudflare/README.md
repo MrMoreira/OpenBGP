@@ -1,0 +1,50 @@
+# ☁️ Cloudflare Workers
+
+Edge hosting with a generous free tier. Workers have **no filesystem and no persistent disk**, which is why the panel keeps languages compiled in and uses a remote libSQL database (Turso).
+
+> ℹ️ Cloudflare now recommends **vinext** for *new* Next.js apps and keeps the **OpenNext adapter** for maintaining existing ones. See the official guide: https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/ . The files below use the OpenNext adapter (documented and stable). If you prefer vinext, follow Cloudflare's guide and keep the same environment variables.
+
+## Steps
+
+1. Create the database in Turso (same as the Vercel guide) and note `DATABASE_URL` and `DATABASE_AUTH_TOKEN`.
+2. Install the adapter in `web/`:
+   ```bash
+   npm i @opennextjs/cloudflare@latest
+   npm i -D wrangler@latest
+   ```
+3. Copy the templates from this folder into `web/`:
+   ```bash
+   cp deploy/cloudflare/wrangler.jsonc.example wrangler.jsonc
+   cp deploy/cloudflare/open-next.config.ts.example open-next.config.ts
+   ```
+   Set `compatibility_date` in `wrangler.jsonc` to today's date.
+4. Add scripts to `web/package.json`:
+   ```json
+   {
+     "scripts": {
+       "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+       "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
+     }
+   }
+   ```
+5. Add secrets (never put them in `wrangler.jsonc`):
+   ```bash
+   npx wrangler secret put AUTH_SECRET
+   npx wrangler secret put DATABASE_AUTH_TOKEN
+   ```
+   Non-secret values (`APP_URL`, `DATABASE_URL`, `LONGPOLL_SECONDS`) go in the `vars` block of `wrangler.jsonc`.
+6. Test in the Workers runtime, then deploy:
+   ```bash
+   npm run preview
+   npm run deploy
+   ```
+
+## ⏱️ Polling and request count
+
+Use `LONGPOLL_SECONDS=0` and make agents poll less often (`OPENBGP_POLL_INTERVAL=20` or `30`). Request quotas depend on your Cloudflare plan, so do the math: a node polling every 30 s makes about 2,880 requests per day. Check the current Workers limits in the Cloudflare docs before adding many nodes on the free plan.
+
+## ⚠️ Rules the code must respect on Workers
+
+- No `node:fs` or other filesystem access at runtime.
+- No reliance on in-memory state between requests.
+- Use the libSQL **web** client (`@libsql/client/web`) for the database connection.

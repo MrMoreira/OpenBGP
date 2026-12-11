@@ -1,0 +1,49 @@
+#cloud-config
+# OpenBGP agent installer for cloud-init.
+# The provider/panel replaces __ENROLL_TOKEN__ and __API_URL__ when the VPS is created.
+# Without a token (or credential) the agent service stays inactive.
+
+package_update: true
+packages:
+  - bird2
+  - curl
+
+write_files:
+  - path: /etc/openbgp/enroll.token
+    permissions: "0600"
+    owner: root:root
+    content: "__ENROLL_TOKEN__"
+  - path: /etc/openbgp/agent.env
+    permissions: "0644"
+    content: |
+      OPENBGP_API=__API_URL__
+  - path: /etc/systemd/system/openbgp-agent.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=OpenBGP Agent
+      After=network-online.target bird.service
+      Wants=network-online.target
+      # Stays inactive unless there is an enroll token or a credential
+      ConditionPathExists=|/etc/openbgp/enroll.token
+      ConditionPathExists=|/etc/openbgp/credential.json
+
+      [Service]
+      EnvironmentFile=/etc/openbgp/agent.env
+      ExecStart=/usr/local/bin/openbgp-agent
+      Restart=always
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=full
+      ReadWritePaths=/etc/openbgp /etc/bird
+      ProtectHome=true
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - curl -fsSL -o /usr/local/bin/openbgp-agent https://github.com/YOUR_USER/openbgp/releases/latest/download/openbgp-agent-linux-amd64
+  - chmod +x /usr/local/bin/openbgp-agent
+  - systemctl daemon-reload
+  - systemctl enable --now openbgp-agent

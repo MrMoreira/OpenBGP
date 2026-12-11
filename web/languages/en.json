@@ -1,0 +1,37 @@
+{
+  "_meta": { "name": "English", "dir": "ltr" },
+  "app": {
+    "name": "OpenBGP",
+    "tagline": "Visual BGP automation for your servers"
+  },
+  "nav": {
+    "nodes": "Nodes",
+    "sessions": "Sessions",
+    "announcements": "Announcements",
+    "settings": "Settings"
+  },
+  "common": {
+    "save": "Save",
+    "cancel": "Cancel",
+    "language": "Language"
+  },
+  "sessions": {
+    "title": "BGP sessions",
+    "count": "{count, plural, one {# session} other {# sessions}}",
+    "form": {
+      "asn_label": "ASN",
+      "prefix_label": "Prefix to announce",
+      "community_label": "Community"
+    }
+  },
+  "errors": {
+    "CONFIG_INVALID": "The configuration is invalid and was not applied.",
+    "TEMPLATE_ERROR": "The configuration template could not be rendered.",
+    "WRITE_FAILED": "The configuration file could not be written on the server.",
+    "BIRD_SYNTAX_ERROR": "The generated configuration has a syntax error and was not applied.",
+    "BIRD_RELOAD_FAILED": "BIRD could not load the new configuration. The previous one was restored.",
+    "SESSION_DOWN": "The BGP session did not reach the Established state.",
+    "BIRD_CONFIRM_FAILED": "The new configuration could not be confirmed.",
+    "APPLY_FAILED": "The configuration could not be applied."
+  }
+}

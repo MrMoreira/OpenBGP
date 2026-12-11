@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenBGP Agent
+After=network-online.target bird.service
+Wants=network-online.target
+# Stays inactive unless there is an enroll token or a credential
+ConditionPathExists=|/etc/openbgp/enroll.token
+ConditionPathExists=|/etc/openbgp/credential.json
+
+[Service]
+EnvironmentFile=/etc/openbgp/agent.env
+ExecStart=/usr/local/bin/openbgp-agent
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/etc/openbgp /etc/bird
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

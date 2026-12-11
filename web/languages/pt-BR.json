@@ -1,0 +1,37 @@
+{
+  "_meta": { "name": "Português (Brasil)", "dir": "ltr" },
+  "app": {
+    "name": "OpenBGP",
+    "tagline": "Automação visual de BGP para seus servidores"
+  },
+  "nav": {
+    "nodes": "Nós",
+    "sessions": "Sessões",
+    "announcements": "Anúncios",
+    "settings": "Configurações"
+  },
+  "common": {
+    "save": "Salvar",
+    "cancel": "Cancelar",
+    "language": "Idioma"
+  },
+  "sessions": {
+    "title": "Sessões BGP",
+    "count": "{count, plural, one {# sessão} other {# sessões}}",
+    "form": {
+      "asn_label": "ASN",
+      "prefix_label": "Prefixo a anunciar",
+      "community_label": "Community"
+    }
+  },
+  "errors": {
+    "CONFIG_INVALID": "A configuração é inválida e não foi aplicada.",
+    "TEMPLATE_ERROR": "Não foi possível gerar a configuração a partir do template.",
+    "WRITE_FAILED": "Não foi possível gravar o arquivo de configuração no servidor.",
+    "BIRD_SYNTAX_ERROR": "A configuração gerada tem erro de sintaxe e não foi aplicada.",
+    "BIRD_RELOAD_FAILED": "O BIRD não conseguiu carregar a nova configuração. A anterior foi restaurada.",
+    "SESSION_DOWN": "A sessão BGP não chegou ao estado Established.",
+    "BIRD_CONFIRM_FAILED": "Não foi possível confirmar a nova configuração.",
+    "APPLY_FAILED": "Não foi possível aplicar a configuração."
+  }
+}

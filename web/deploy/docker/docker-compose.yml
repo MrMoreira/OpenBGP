@@ -1,0 +1,18 @@
+services:
+  openbgp-web:
+    build:
+      context: ../..            # the web/ folder
+      dockerfile: deploy/docker/Dockerfile
+    image: openbgp-web:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - ../../.env              # copy web/.env.example to web/.env first
+    environment:
+      DATABASE_URL: file:/app/data/openbgp.db
+    volumes:
+      - openbgp-data:/app/data  # SQLite database lives here: back this up
+
+volumes:
+  openbgp-data:

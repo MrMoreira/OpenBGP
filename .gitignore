@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Builds
+.next/
+out/
+dist/
+build/
+server/agent/openbgp-agent
+*.exe
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credential.json
+enroll.token
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Coverage
+coverage/
+*.out
