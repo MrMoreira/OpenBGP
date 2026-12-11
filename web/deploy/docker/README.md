@@ -4,7 +4,7 @@ The lightest way to self-host: one container, one volume.
 
 ```bash
 cd web
-cp .env.example .env          # set AUTH_SECRET and APP_URL (your public https URL)
+cp .env.example .env          # set APP_URL, CONTROL_PLANE_TOKEN, and DATA_ENCRYPTION_KEY
 docker compose -f deploy/docker/docker-compose.yml up -d --build
 ```
 

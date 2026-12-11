@@ -31,8 +31,10 @@ Agents always make *outbound* HTTPS requests, so they work behind NAT and need n
 - You don't want to manage a server → **vercel** or **cloudflare** + a Turso database.
 - You are a provider embedding OpenBGP → **docker**/**coolify**, so you control the data.
 
-> 🚧 Status: the panel app is being built. These guides define the supported targets and the rules the code follows so that all of them keep working.
+> 🚧 Status: the first node/single-session panel screen and API MVP are implemented. Richer multi-session and provider workflows are still being built.
 
 ## Environment variables
 
 See [`../.env.example`](../.env.example).
+
+Every deployment needs `CONTROL_PLANE_TOKEN` and `DATA_ENCRYPTION_KEY`. Keep both private, and keep the encryption key unchanged across restarts, deployments and database restores.

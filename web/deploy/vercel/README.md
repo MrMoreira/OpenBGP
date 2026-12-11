@@ -14,9 +14,10 @@ Zero-ops hosting. Serverless has no persistent disk, so the database is a remote
 3. Set **Root Directory** to `web`. Framework preset: **Next.js** (auto-detected).
 4. Add **Environment Variables**:
    - `APP_URL` = your Vercel/custom domain (with `https://`)
-   - `AUTH_SECRET` = `openssl rand -base64 32`
    - `DATABASE_URL` and `DATABASE_AUTH_TOKEN` from step 1
    - `LONGPOLL_SECONDS` = `0`
+   - `CONTROL_PLANE_TOKEN` = a unique output from `openssl rand -hex 32`
+   - `DATA_ENCRYPTION_KEY` = a unique output from `openssl rand -base64 32`
 5. **Deploy.**
 
 ## ⏱️ Polling and function time
@@ -33,9 +34,7 @@ If you do enable long-polling, raise the limit in the route handler:
 
 ```ts
 // web/src/app/api/v1/nodes/[id]/desired/route.ts
-export const maxDuration = 60;
+export const maxDuration = 30;
 ```
 
-## 🔁 Migrations
-
-Run database migrations against Turso from your machine after changing the schema (script `npm run db:migrate`, added together with the database layer).
+The API creates the initial schema on first connection. Keep the encryption key backed up alongside the database; losing it prevents the control plane from reading stored desired states.

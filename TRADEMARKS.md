@@ -2,20 +2,20 @@
 
 The source code of OpenBGP is licensed under the [Apache License 2.0](LICENSE). That license does **not** grant any right to use the project's names, logos or trademarks (see section 6 of the license).
 
-"**OpenBGP**" and the OpenBGP logo are trademarks of the project maintainer.
+The project maintainer reserves the following names and related logos as project or maintainer marks: **OpenBGP**, **OpenBGP Pro**, **OpenBGP Cloud**, **MrMoreira**, **MrOpenBGP**, **MrMBGP**, **MrMoreira BGP**, and **MrMoreira OpenBGP**, including confusingly similar variations.
 
 ## ✅ You may, without asking
 
-- Use the name to accurately refer to the project ("built on OpenBGP", "compatible with OpenBGP").
+- Use the names to make truthful, non-brand references to the project or maintainer ("built on OpenBGP", "compatible with OpenBGP", or crediting MrMoreira as a contributor).
 - Fork the code and distribute it under a **different name**.
 - Write articles, tutorials and talks about OpenBGP.
 
 ## ❌ You may not, without written permission
 
-- Name a product, service or company "OpenBGP", "OpenBGP Pro", "OpenBGP Cloud" or anything confusingly similar.
+- Use any reserved name, logo, or confusingly similar variation as a product, service, company, project, package namespace, domain, social media handle, or other branding without prior written permission.
 - Imply that your fork or service is the official OpenBGP project or endorsed by it.
-- Use the logo as your own branding.
+- Use a reserved logo as your own branding.
 
 ## 🤝 Cloud providers and integrators
 
-Providers who embed or ship OpenBGP are welcome to say it is "powered by OpenBGP". If you want to use the name or logo more prominently, please get in touch.
+Providers who embed or ship OpenBGP are welcome to say it is "powered by OpenBGP". Other branding use of the reserved names or logos, including an "OpenBGP Pro" product name, requires prior written permission from the project maintainer.

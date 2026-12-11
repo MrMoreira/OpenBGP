@@ -1,5 +1,10 @@
 # Dependencies
 node_modules/
+.next/
+web/data/*.db
+web/data/*.db-shm
+web/data/*.db-wal
+*.tsbuildinfo
 .pnpm-store/
 
 # Builds

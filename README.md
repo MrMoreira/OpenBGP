@@ -21,8 +21,8 @@ Define what you want to announce in a panel. A tiny agent on your VPS does the r
 Running your own BGP session on a VPS usually means installing BIRD, hand-writing configuration, building prefix filters and hoping you don't leak a route. **OpenBGP** turns that into a visual workflow:
 
 1. Pick a VPS (grouped by location) in the panel.
-2. Say which prefix you want to announce and which communities to attach.
-3. Press **Enter**. The agent on the VPS installs, configures, validates and applies everything — and rolls back automatically if something goes wrong.
+2. Request approval for the prefix you want to announce, then choose its communities after a provider admin verifies the allocation.
+3. Save the BGP configuration. The agent on the VPS validates and applies it with BIRD 2 — and rolls back automatically if something goes wrong.
 
 It is designed so that **cloud providers can adopt it**: embed the panel (or just the API), ship the agent in the default image, and let customers link their VPS with zero manual setup.
 
@@ -60,13 +60,15 @@ flowchart LR
 # See server/install/cloud-init.yaml for the full, ready-to-use example
 ```
 
-**Run the panel locally:**
+**Run the app locally:**
 
 ```bash
 cd web
-npm install
+npm ci
 npm run dev
 ```
+
+Copy `web/.env.example` to `web/.env` and set `CONTROL_PLANE_TOKEN` and `DATA_ENCRYPTION_KEY` before using the app. The panel supports accounts, node enrollment, location grouping, prefix review, communities, and multiple BGP sessions. Automated RPKI/IRR checks, provider-specific integrations, and packaged agent releases remain on the roadmap.
 
 **Build the agent:**
 
@@ -94,6 +96,8 @@ Found a vulnerability? Please read [SECURITY.md](SECURITY.md) and **do not** ope
 
 ## 🗺️ Roadmap
 
+The API and agent implementation are in progress; roadmap items stay unchecked until the CI workflow validates them.
+
 - [x] Project structure, license and contribution guidelines
 - [ ] Agent MVP: enroll, long-poll, BIRD config rendering, validate/apply/rollback
 - [ ] Control plane API: enroll, desired state, status
@@ -101,7 +105,7 @@ Found a vulnerability? Please read [SECURITY.md](SECURITY.md) and **do not** ope
 - [ ] i18n with auto-detected language files (`en`, `pt-BR`)
 - [ ] RPKI (ROV) + IRR prefix filters
 - [ ] Catalog of known errors with deterministic auto-fix
-- [ ] IPv6 and multiple sessions per node
+- [ ] IPv6 sessions
 - [ ] Provider interface (Vultr first) and white-label support
 - [ ] `.deb` / `.rpm` packages for the agent
 

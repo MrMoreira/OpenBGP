@@ -13,11 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"strconv"
 	"strings"
 	"text/template"
@@ -81,20 +82,24 @@ router id {{.RouterID}};
 
 protocol device {}
 
+{{if .Prefixes}}
 protocol static announced {
   ipv4;
 {{- range .Prefixes}}
   route {{.}} blackhole;
 {{- end}}
 }
+{{end}}
 
 filter export_filter {
+{{if .Prefixes}}
   if net ~ [ {{range $i, $p := .Prefixes}}{{if $i}}, {{end}}{{$p}}{{end}} ] then {
 {{- range .Communities}}
     bgp_community.add(({{.}}));
 {{- end}}
     accept;
   }
+{{end}}
   reject;
 }
 {{range .Sessions}}
@@ -114,12 +119,32 @@ protocol bgp {{.Name}} {
 }
 {{end}}`))
 
-var httpc = &http.Client{Timeout: 45 * time.Second}
+var httpc = &http.Client{
+	Timeout: 45 * time.Second,
+	// The API does not need redirects. Refusing them prevents credentials from
+	// being sent to a redirect target or downgraded to plain HTTP.
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 func main() {
 	api := strings.TrimRight(os.Getenv("OPENBGP_API"), "/")
 	if api == "" {
 		log.Fatal("OPENBGP_API is not set")
+	}
+	apiURL, err := url.Parse(api)
+	if err != nil || apiURL.Scheme != "https" || apiURL.Host == "" ||
+		apiURL.User != nil || apiURL.RawQuery != "" || apiURL.Fragment != "" {
+		log.Fatal("OPENBGP_API must be an HTTPS URL without credentials, query, or fragment")
+	}
+	pollInterval := 5 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("OPENBGP_POLL_INTERVAL")); raw != "" {
+		seconds, err := strconv.Atoi(raw)
+		if err != nil || seconds < 1 || seconds > 3600 {
+			log.Fatal("OPENBGP_POLL_INTERVAL must be an integer from 1 to 3600")
+		}
+		pollInterval = time.Duration(seconds) * time.Second
 	}
 
 	cred, err := loadOrEnroll(api)
@@ -136,23 +161,25 @@ func main() {
 			continue
 		}
 		if d == nil { // 204: nothing changed
+			time.Sleep(pollInterval)
 			continue
 		}
 
 		if err := apply(d); err != nil {
-			code, detail := codeApplyFailed, err.Error()
+			code := codeApplyFailed
 			var ce *codedError
 			if errors.As(err, &ce) {
-				code, detail = ce.Code, ce.Detail
+				code = ce.Code
 			}
-			log.Printf("apply rev %d failed: %s: %s", d.Revision, code, detail)
-			report(api, cred, d.Revision, "failed", code, detail)
+			// Do not log or send parser output: it can contain rendered secrets.
+			log.Printf("apply rev %d failed: %s", d.Revision, code)
+			report(api, cred, d, "failed", code)
 			rev = d.Revision // don't loop on a bad revision; wait for a new one
 			continue
 		}
 
 		rev = d.Revision
-		report(api, cred, d.Revision, "applied", "", "")
+		report(api, cred, d, "applied", "")
 		log.Printf("revision %d applied", d.Revision)
 	}
 }
@@ -160,7 +187,11 @@ func main() {
 func loadOrEnroll(api string) (*Credential, error) {
 	if b, err := os.ReadFile(credPath); err == nil {
 		var c Credential
-		if json.Unmarshal(b, &c) == nil && c.NodeID != "" {
+		if json.Unmarshal(b, &c) == nil && c.NodeID != "" && c.Secret != "" {
+			if err := os.Chmod(credPath, 0600); err != nil {
+				return nil, errors.New("cannot secure node credential file")
+			}
+			_ = os.Remove(tokenPath)
 			return &c, nil
 		}
 	}
@@ -171,22 +202,34 @@ func loadOrEnroll(api string) (*Credential, error) {
 	}
 
 	host, _ := os.Hostname()
-	body, _ := json.Marshal(map[string]string{
-		"token": strings.TrimSpace(string(tok)), "hostname": host,
-	})
-	resp, err := httpc.Post(api+"/v1/enroll", "application/json", bytes.NewReader(body))
+	token := strings.TrimSpace(string(tok))
+	if token == "" {
+		return nil, errors.New("enroll token is empty")
+	}
+	// Optional location label (e.g. "gru-1", "us-east") lets the panel group nodes by region.
+	payload := map[string]string{
+		"token":    token,
+		"hostname": host,
+	}
+	if location := strings.TrimSpace(os.Getenv("OPENBGP_LOCATION")); location != "" {
+		payload["location"] = location
+	}
+	body, _ := json.Marshal(payload)
+	resp, err := httpc.Post(api+"/api/v1/enroll", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("enroll HTTP %d: %s", resp.StatusCode, b)
+		return nil, fmt.Errorf("enroll HTTP %d", resp.StatusCode)
 	}
 
 	var c Credential
 	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
 		return nil, err
+	}
+	if c.NodeID == "" || c.Secret == "" {
+		return nil, errors.New("enrollment response is missing node credentials")
 	}
 	b, _ := json.Marshal(c)
 	if err := os.WriteFile(credPath, b, 0600); err != nil {
@@ -197,8 +240,14 @@ func loadOrEnroll(api string) (*Credential, error) {
 }
 
 func poll(api string, c *Credential, rev int64) (*Desired, error) {
-	url := fmt.Sprintf("%s/v1/nodes/%s/desired?rev=%d", api, c.NodeID, rev)
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if c.NodeID == "" || c.NodeID == "." || c.NodeID == ".." || strings.ContainsAny(c.NodeID, "/\\") {
+		return nil, errors.New("invalid node identifier")
+	}
+	endpoint := fmt.Sprintf("%s/api/v1/nodes/%s/desired?rev=%d", api, url.PathEscape(c.NodeID), rev)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Authorization", "Bearer "+c.Secret)
 
 	resp, err := httpc.Do(req) // the server holds the request for ~30s (long-poll)
@@ -221,16 +270,24 @@ func poll(api string, c *Credential, rev int64) (*Desired, error) {
 	}
 }
 
-func report(api string, c *Credential, rev int64, status, code, detail string) {
+func report(api string, c *Credential, d *Desired, status, code string) {
+	if c.NodeID == "" || c.NodeID == "." || c.NodeID == ".." || strings.ContainsAny(c.NodeID, "/\\") {
+		return
+	}
+	if d == nil {
+		return
+	}
 	body, _ := json.Marshal(map[string]any{
-		"revision":  rev,
-		"status":    status, // "applied" | "failed"
-		"code":      code,   // machine-readable, translated by the panel
-		"detail":    detail, // technical detail, shown as-is (never translated)
-		"protocols": birdProtocols(),
+		"revision": d.Revision,
+		"status":   status, // "applied" | "failed"
+		"code":     code,   // machine-readable, translated by the panel
+		"sessions": birdSessionStates(d.Sessions),
 	})
-	req, _ := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("%s/v1/nodes/%s/status", api, c.NodeID), bytes.NewReader(body))
+	endpoint := fmt.Sprintf("%s/api/v1/nodes/%s/status", api, url.PathEscape(c.NodeID))
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
 	req.Header.Set("Authorization", "Bearer "+c.Secret)
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := httpc.Do(req); err == nil {
@@ -241,6 +298,24 @@ func report(api string, c *Credential, rev int64, status, code, detail string) {
 func birdProtocols() string {
 	out, _ := exec.Command("birdc", "show", "protocols").CombinedOutput()
 	return string(out)
+}
+
+type SessionState struct {
+	Name string `json:"name"`
+	Code string `json:"code"`
+}
+
+func birdSessionStates(sessions []Session) []SessionState {
+	output := birdProtocols()
+	states := make([]SessionState, 0, len(sessions))
+	for _, session := range sessions {
+		code := "SESSION_NOT_ESTABLISHED"
+		if strings.Contains(lineFor(output, session.Name), "Established") {
+			code = "SESSION_ESTABLISHED"
+		}
+		states = append(states, SessionState{Name: session.Name, Code: code})
+	}
+	return states
 }
 
 // apply: render -> validate -> swap -> reload with timeout (auto-rollback) -> health check -> confirm
@@ -256,8 +331,12 @@ func apply(d *Desired) error {
 
 	newPath := birdConf + ".new"
 	bakPath := birdConf + ".bak"
-	if err := os.WriteFile(newPath, buf.Bytes(), 0644); err != nil {
+	defer os.Remove(newPath)
+	if err := os.WriteFile(newPath, buf.Bytes(), 0600); err != nil {
 		return fail(codeWriteFailed, "%v", err)
+	}
+	if err := setBirdConfigPermissions(newPath); err != nil {
+		return fail(codeWriteFailed, "could not set BIRD configuration permissions")
 	}
 
 	// 1) validate syntax
@@ -266,8 +345,24 @@ func apply(d *Desired) error {
 	}
 
 	// 2) backup + swap
-	if old, err := os.ReadFile(birdConf); err == nil {
-		_ = os.WriteFile(bakPath, old, 0644)
+	_, statErr := os.Stat(birdConf)
+	hadOriginal := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return fail(codeWriteFailed, "could not inspect current BIRD configuration")
+	}
+	if hadOriginal {
+		old, err := os.ReadFile(birdConf)
+		if err != nil {
+			return fail(codeWriteFailed, "could not read current BIRD configuration")
+		}
+		if err := os.Remove(bakPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(codeWriteFailed, "could not replace the current BIRD backup")
+		}
+		if err := os.WriteFile(bakPath, old, 0600); err != nil {
+			return fail(codeWriteFailed, "could not back up current BIRD configuration")
+		}
+	} else if err := os.Remove(bakPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(codeWriteFailed, "could not clear stale BIRD backup")
 	}
 	if err := os.Rename(newPath, birdConf); err != nil {
 		return fail(codeWriteFailed, "%v", err)
@@ -275,7 +370,9 @@ func apply(d *Desired) error {
 
 	// 3) reload; BIRD reverts by itself if we don't confirm within 60s
 	if out, err := exec.Command("birdc", "configure", "timeout", "60").CombinedOutput(); err != nil {
-		restore(bakPath)
+		if restoreErr := restore(bakPath, hadOriginal); restoreErr != nil {
+			return fail(codeApplyFailed, "rollback failed after BIRD rejected the configuration")
+		}
 		return fail(codeBirdReloadFailed, "%s", strings.TrimSpace(string(out)))
 	}
 
@@ -283,21 +380,65 @@ func apply(d *Desired) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	if err := waitEstablished(ctx, d); err != nil {
-		restore(bakPath) // file goes back; BIRD also reverts on its own at timeout
+		if restoreErr := restore(bakPath, hadOriginal); restoreErr != nil {
+			return fail(codeApplyFailed, "rollback failed after the session health check")
+		}
 		return err
 	}
 
 	// 5) confirm (cancels the automatic rollback)
 	if out, err := exec.Command("birdc", "configure", "confirm").CombinedOutput(); err != nil {
+		if restoreErr := restore(bakPath, hadOriginal); restoreErr != nil {
+			return fail(codeApplyFailed, "rollback failed after BIRD could not confirm the configuration")
+		}
 		return fail(codeBirdConfirmError, "%s", strings.TrimSpace(string(out)))
+	}
+	_ = os.Remove(bakPath)
+	return nil
+}
+
+func restore(bak string, hadOriginal bool) error {
+	if !hadOriginal {
+		if err := os.Remove(birdConf); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	b, err := os.ReadFile(bak)
+	if err != nil {
+		return err
+	}
+	restorePath := birdConf + ".restore"
+	if err := os.Remove(restorePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.WriteFile(restorePath, b, 0600); err != nil {
+		return err
+	}
+	if err := setBirdConfigPermissions(restorePath); err != nil {
+		_ = os.Remove(restorePath)
+		return err
+	}
+	if err := os.Rename(restorePath, birdConf); err != nil {
+		_ = os.Remove(restorePath)
+		return err
 	}
 	return nil
 }
 
-func restore(bak string) {
-	if b, err := os.ReadFile(bak); err == nil {
-		_ = os.WriteFile(birdConf, b, 0644)
+func setBirdConfigPermissions(path string) error {
+	group, err := user.LookupGroup("bird")
+	if err != nil {
+		return err
 	}
+	groupID, err := strconv.Atoi(group.Gid)
+	if err != nil {
+		return err
+	}
+	if err := os.Chown(path, 0, groupID); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0640)
 }
 
 func waitEstablished(ctx context.Context, d *Desired) error {
@@ -331,14 +472,5 @@ func lineFor(out, name string) string {
 
 // sanity applies local guardrails: the agent does not blindly trust the panel.
 func sanity(d *Desired) error {
-	if d.ASN == 0 || len(d.Prefixes) == 0 || len(d.Sessions) == 0 {
-		return fail(codeConfigInvalid, "ASN, prefixes and sessions are required")
-	}
-	for _, p := range d.Prefixes {
-		if strings.HasPrefix(p, "0.0.0.0") || strings.HasPrefix(p, "10.") ||
-			strings.HasPrefix(p, "192.168.") || strings.HasPrefix(p, "127.") {
-			return fail(codeConfigInvalid, "bogon/private prefix rejected: %s", p)
-		}
-	}
-	return nil
+	return validateDesired(d)
 }

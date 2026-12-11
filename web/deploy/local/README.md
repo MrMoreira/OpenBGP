@@ -5,9 +5,10 @@ Zero external services: the database is a SQLite file.
 ```bash
 cd web
 cp .env.example .env
-# edit .env: set AUTH_SECRET (openssl rand -base64 32)
+# set CONTROL_PLANE_TOKEN (openssl rand -hex 32)
+# set DATA_ENCRYPTION_KEY (openssl rand -base64 32)
 
-npm install
+npm ci
 npm run dev
 ```
 

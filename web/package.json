@@ -1,0 +1,28 @@
+{
+  "name": "openbgp-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "predev": "node scripts/generate-languages.mjs && mkdir -p data",
+    "dev": "next dev",
+    "prebuild": "node scripts/generate-languages.mjs",
+    "build": "next build",
+    "prestart": "mkdir -p data",
+    "start": "next start",
+    "test": "node --import ./tests/register-alias.mjs --test tests/*.test.ts",
+    "lint": "tsc --noEmit && node scripts/check-languages.mjs && node scripts/generate-languages.mjs --check"
+  },
+  "dependencies": {
+    "@libsql/client": "0.18.0",
+    "next": "16.5.1",
+    "next-intl": "4.17.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -29,8 +29,9 @@ Edge hosting with a generous free tier. Workers have **no filesystem and no pers
    ```
 5. Add secrets (never put them in `wrangler.jsonc`):
    ```bash
-   npx wrangler secret put AUTH_SECRET
    npx wrangler secret put DATABASE_AUTH_TOKEN
+   npx wrangler secret put CONTROL_PLANE_TOKEN
+   npx wrangler secret put DATA_ENCRYPTION_KEY
    ```
    Non-secret values (`APP_URL`, `DATABASE_URL`, `LONGPOLL_SECONDS`) go in the `vars` block of `wrangler.jsonc`.
 6. Test in the Workers runtime, then deploy:
@@ -47,4 +48,4 @@ Use `LONGPOLL_SECONDS=0` and make agents poll less often (`OPENBGP_POLL_INTERVAL
 
 - No `node:fs` or other filesystem access at runtime.
 - No reliance on in-memory state between requests.
-- Use the libSQL **web** client (`@libsql/client/web`) for the database connection.
+- Use the edge-compatible `@libsql/client` export for remote database connections; never configure a `file:` URL on Workers.
