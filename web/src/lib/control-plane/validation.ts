@@ -10,6 +10,9 @@ export type DesiredInput = {
     neighbor_asn: number;
     multihop?: number;
     password?: string;
+    source_address?: string;
+    next_hop_self?: boolean;
+    rr_client?: boolean;
   }>;
 };
 
@@ -102,18 +105,55 @@ export function parseDesired(value: unknown): DesiredInput | null {
 
   const sessions: DesiredInput["sessions"] = [];
   const names = new Set<string>();
+  const localAsn = Number(value.asn);
   for (const valueSession of value.sessions) {
-    if (!record(valueSession) || !onlyKeys(valueSession, ["name", "neighbor_ip", "neighbor_asn", "multihop", "password"])) return null;
+    if (
+      !record(valueSession) ||
+      !onlyKeys(valueSession, [
+        "name",
+        "neighbor_ip",
+        "neighbor_asn",
+        "multihop",
+        "password",
+        "source_address",
+        "next_hop_self",
+        "rr_client",
+      ])
+    ) {
+      return null;
+    }
     const { name, neighbor_ip: neighbor, neighbor_asn: neighborAsn } = valueSession;
     const multihop = valueSession.multihop ?? 0;
     const password = valueSession.password ?? "";
+    const sourceAddress = valueSession.source_address ?? "";
+    const nextHopSelf = valueSession.next_hop_self ?? false;
+    const rrClient = valueSession.rr_client ?? false;
+
     const neighborNumber = typeof neighbor === "string" ? parseIpv4(neighbor) : null;
     if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(name) || names.has(name)) return null;
     if (neighborNumber === null || neighborNumber === 0 || neighborNumber >= 0xe0000000) return null;
     if (!Number.isInteger(neighborAsn) || Number(neighborAsn) < 1 || Number(neighborAsn) > 4294967295) return null;
     if (!Number.isInteger(multihop) || Number(multihop) < 0 || Number(multihop) > 255) return null;
     if (typeof password !== "string" || password.length > 80 || /[^\x20-\x7e]|["\\]/.test(password)) return null;
-    sessions.push({ name, neighbor_ip: neighbor as string, neighbor_asn: Number(neighborAsn), multihop: Number(multihop), password });
+    if (typeof sourceAddress !== "string") return null;
+    if (sourceAddress !== "") {
+      const sourceNum = parseIpv4(sourceAddress);
+      if (sourceNum === null || sourceNum === 0 || sourceNum >= 0xe0000000) return null;
+    }
+    if (typeof nextHopSelf !== "boolean" || typeof rrClient !== "boolean") return null;
+    // Route Reflector client ("rr client") is only valid on iBGP sessions (neighbor_asn == local asn).
+    if (rrClient && Number(neighborAsn) !== localAsn) return null;
+
+    sessions.push({
+      name,
+      neighbor_ip: neighbor as string,
+      neighbor_asn: Number(neighborAsn),
+      multihop: Number(multihop),
+      password,
+      ...(sourceAddress ? { source_address: sourceAddress } : {}),
+      ...(nextHopSelf ? { next_hop_self: true } : {}),
+      ...(rrClient ? { rr_client: true } : {}),
+    });
     names.add(name);
   }
 

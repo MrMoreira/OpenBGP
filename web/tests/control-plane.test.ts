@@ -24,6 +24,11 @@ import {
 } from "../src/lib/control-plane/validation.ts";
 import { bearerToken, validNodeId } from "../src/lib/control-plane/http.ts";
 import { getDatabase } from "../src/lib/control-plane/db.ts";
+import {
+  buildCloudInitYaml,
+  buildInstallCommand,
+  buildInstallScript,
+} from "../src/lib/install-templates.ts";
 
 // Ensures password hashing uses unique salts and verifies accurately in constant time.
 test("hashPassword and verifyPassword round-trip and reject wrong passwords", async () => {
@@ -216,4 +221,75 @@ test("parseDesired supports multiple prefixes, communities, and BGP sessions", (
     ],
   });
   assert.equal(duplicateSession, null);
+});
+
+// Ensures iBGP session options (source_address, next_hop_self, rr_client) validate properly.
+test("parseDesired supports iBGP sessions and rejects rr_client on eBGP", () => {
+  const ibgp = parseDesired({
+    asn: 64512,
+    router_id: "198.51.100.10",
+    prefixes: ["1.1.1.0/24"],
+    communities: [],
+    sessions: [
+      {
+        name: "ibgp_core1",
+        neighbor_ip: "10.0.0.2",
+        neighbor_asn: 64512,
+        source_address: "10.0.0.1",
+        next_hop_self: true,
+        rr_client: true,
+      },
+    ],
+  });
+  assert.ok(ibgp !== null);
+  assert.equal(ibgp?.sessions[0].source_address, "10.0.0.1");
+  assert.equal(ibgp?.sessions[0].next_hop_self, true);
+  assert.equal(ibgp?.sessions[0].rr_client, true);
+
+  // rr_client must be rejected when neighbor_asn != local asn (eBGP).
+  const invalidRr = parseDesired({
+    asn: 64512,
+    router_id: "198.51.100.10",
+    prefixes: ["1.1.1.0/24"],
+    communities: [],
+    sessions: [
+      {
+        name: "ebgp_up",
+        neighbor_ip: "169.254.169.254",
+        neighbor_asn: 64515,
+        rr_client: true,
+      },
+    ],
+  });
+  assert.equal(invalidRr, null);
+});
+
+// Ensures install script and cloud-init generators bake in the panel URL cleanly.
+test("install-templates generates one-liner, ready cloud-init, default cloud-init, and shell installer", () => {
+  const cmd = buildInstallCommand({
+    appUrl: "http://localhost:3000/",
+    token: "tok123",
+    location: "gru-1",
+  });
+  assert.equal(
+    cmd,
+    "curl -fsSL http://localhost:3000/api/v1/install.sh | sudo OPENBGP_TOKEN='tok123' OPENBGP_LOCATION='gru-1' sh"
+  );
+
+  const readyYaml = buildCloudInitYaml({
+    appUrl: "http://localhost:3000",
+    token: "tok123",
+    location: "gru-1",
+  });
+  assert.ok(readyYaml.includes("OPENBGP_API=http://localhost:3000"));
+  assert.ok(readyYaml.includes("OPENBGP_LOCATION=gru-1"));
+  assert.ok(readyYaml.includes('content: "tok123"'));
+
+  const defaultYaml = buildCloudInitYaml({ appUrl: "http://localhost:3000" });
+  assert.ok(defaultYaml.includes("OPENBGP_API=http://localhost:3000"));
+  assert.ok(defaultYaml.includes("__ENROLL_TOKEN__"));
+
+  const script = buildInstallScript({ appUrl: "http://localhost:3000" });
+  assert.ok(script.startsWith("#!/bin/sh"));
+  assert.ok(script.includes("http://localhost:3000"));
 });

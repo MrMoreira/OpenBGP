@@ -103,6 +103,16 @@ func validateDesired(d *Desired) error {
 		if session.NeighborASN == 0 || session.Multihop < 0 || session.Multihop > 255 {
 			return fail(codeConfigInvalid, "invalid ASN or multihop value for session %s", session.Name)
 		}
+		if session.SourceAddress != "" {
+			src, err := netip.ParseAddr(session.SourceAddress)
+			if err != nil || !src.Is4() || src.IsUnspecified() || src.IsMulticast() {
+				return fail(codeConfigInvalid, "source address must be a valid unicast IPv4 address for session %s", session.Name)
+			}
+		}
+		// Route Reflector client is only valid on iBGP sessions (neighbor ASN equals local ASN).
+		if session.RRClient && session.NeighborASN != d.ASN {
+			return fail(codeConfigInvalid, "rr_client requires an iBGP session (neighbor ASN must match local ASN) for session %s", session.Name)
+		}
 		if err := validateBGPPassword(session.Password); err != nil {
 			return fail(codeConfigInvalid, "invalid password for session %s", session.Name)
 		}

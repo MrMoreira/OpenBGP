@@ -60,11 +60,14 @@ type Credential struct {
 }
 
 type Session struct {
-	Name        string `json:"name"`
-	NeighborIP  string `json:"neighbor_ip"`
-	NeighborASN uint32 `json:"neighbor_asn"`
-	Multihop    int    `json:"multihop"`
-	Password    string `json:"password"`
+	Name          string `json:"name"`
+	NeighborIP    string `json:"neighbor_ip"`
+	NeighborASN   uint32 `json:"neighbor_asn"`
+	Multihop      int    `json:"multihop"`
+	Password      string `json:"password"`
+	SourceAddress string `json:"source_address,omitempty"`
+	NextHopSelf   bool   `json:"next_hop_self,omitempty"`
+	RRClient      bool   `json:"rr_client,omitempty"`
 }
 
 type Desired struct {
@@ -106,8 +109,14 @@ filter export_filter {
 protocol bgp {{.Name}} {
   local as MY_ASN;
   neighbor {{.NeighborIP}} as {{.NeighborASN}};
+{{- if .SourceAddress}}
+  source address {{.SourceAddress}};
+{{- end}}
 {{- if .Multihop}}
   multihop {{.Multihop}};
+{{- end}}
+{{- if .RRClient}}
+  rr client;
 {{- end}}
 {{- if .Password}}
   password "{{.Password}}";
@@ -115,6 +124,9 @@ protocol bgp {{.Name}} {
   ipv4 {
     import none;
     export filter export_filter;
+{{- if .NextHopSelf}}
+    next hop self;
+{{- end}}
   };
 }
 {{end}}`))
@@ -152,6 +164,13 @@ func main() {
 		log.Fatalf("enroll: %v", err)
 	}
 
+	// Optional outbound bandwidth reporter (opt-in via OPENBGP_METRICS_ENABLED=true
+	// so minimal 500MB RAM VPSes stay as lightweight as possible by default).
+	metrics := &metricsTracker{}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("OPENBGP_METRICS_ENABLED")), "true") {
+		go startMetricsLoop(api, cred, metrics)
+	}
+
 	var rev int64
 	for {
 		d, err := poll(api, cred, rev)
@@ -179,6 +198,7 @@ func main() {
 		}
 
 		rev = d.Revision
+		metrics.SetPrefixes(d.Prefixes)
 		report(api, cred, d, "applied", "")
 		log.Printf("revision %d applied", d.Revision)
 	}

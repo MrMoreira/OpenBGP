@@ -22,9 +22,9 @@ function resolveFileCandidate(basePath) {
 }
 
 export async function resolve(specifier, context, nextResolve) {
-  // Rewrite extensionless "next/headers" to "next/headers.js" for strict Node ESM resolution.
-  if (specifier === "next/headers") {
-    return nextResolve("next/headers.js", context);
+  // Rewrite extensionless Next.js subpath imports for strict Node ESM resolution.
+  if (specifier === "next/headers" || specifier === "next/navigation") {
+    return nextResolve(`${specifier}.js`, context);
   }
 
   // Rewrite "@/..." imports into absolute file URLs under web/src/.

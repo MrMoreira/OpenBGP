@@ -3,6 +3,7 @@ import { encryptJson } from "@/lib/control-plane/crypto";
 import { getDatabase } from "@/lib/control-plane/db";
 import { errorResponse, jsonResponse, readJson, validNodeId } from "@/lib/control-plane/http";
 import { parseDesired } from "@/lib/control-plane/validation";
+import { runPrefixMonitoring } from "@/lib/monitoring/worker";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -72,6 +73,9 @@ export async function PUT(request: Request, { params }: Context) {
         args: [revision, id],
       });
       await tx.commit();
+      if (process.env.NODE_ENV !== "test") {
+        void runPrefixMonitoring({ nodeId: id }).catch(() => undefined);
+      }
       return jsonResponse({ revision, updated_at: updatedAt });
     } catch {
       await tx.rollback();

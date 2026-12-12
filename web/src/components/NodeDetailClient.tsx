@@ -1,0 +1,741 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
+import { splitCommunityLines, splitLinesOrCommas } from "@/lib/format";
+import type { AuthorizedPrefix, NodeConfig, NodeItem, PrefixRequest } from "@/lib/panel-types";
+import { AutoRefresh, EmptyState, LiveDot, StatusPill, TimeAgo, useApi } from "./ui/Bits";
+import { Icon } from "./ui/Icon";
+import { Modal } from "./ui/Modal";
+import { useToast } from "./ui/Toast";
+
+type TabId = "overview" | "config" | "prefixes" | "danger";
+
+type SessionDraft = {
+  name: string;
+  neighbor_ip: string;
+  neighbor_asn: string;
+  multihop: string;
+  password: string;
+  has_password: boolean;
+  source_address: string;
+  next_hop_self: boolean;
+  rr_client: boolean;
+};
+
+type Props = {
+  isAdmin: boolean;
+  node: NodeItem;
+  config: NodeConfig | null;
+  authorizedPrefixes: AuthorizedPrefix[];
+  prefixRequests: PrefixRequest[];
+};
+
+// Detailed node workspace with sliding tabs for sessions, BGP desired state, prefixes, and danger zone.
+export default function NodeDetailClient({
+  isAdmin,
+  node,
+  config,
+  authorizedPrefixes,
+  prefixRequests,
+}: Props) {
+  const router = useRouter();
+  const t = useTranslations("nodes");
+  const tDash = useTranslations("dashboard");
+  const tPref = useTranslations("prefixes");
+  const tSess = useTranslations("sessions");
+  const tCommon = useTranslations("common");
+  const tErr = useTranslations("errors");
+  const { call } = useApi();
+  const toast = useToast();
+
+  const [tab, setTab] = useState<TabId>("overview");
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [indicator, setIndicator] = useState({ x: 0, w: 0 });
+
+  // Location editor state.
+  const [location, setLocation] = useState(node.location);
+  const [savingLoc, setSavingLoc] = useState(false);
+
+  // Desired BGP configuration form state (prefilled from decrypted server config).
+  const [asn, setAsn] = useState(config?.asn ? String(config.asn) : "64512");
+  const [routerId, setRouterId] = useState(config?.router_id ?? "");
+  const [prefixesText, setPrefixesText] = useState((config?.prefixes ?? []).join("\n"));
+  const [communitiesText, setCommunitiesText] = useState((config?.communities ?? []).join("\n"));
+  const [sessions, setSessions] = useState<SessionDraft[]>(
+    config?.sessions.length
+      ? config.sessions.map((s) => ({
+          name: s.name,
+          neighbor_ip: s.neighbor_ip,
+          neighbor_asn: s.neighbor_asn ? String(s.neighbor_asn) : "",
+          multihop: String(s.multihop),
+          password: "",
+          has_password: s.has_password,
+          source_address: s.source_address,
+          next_hop_self: s.next_hop_self,
+          rr_client: s.rr_client,
+        }))
+      : [
+          {
+            name: "upstream1",
+            neighbor_ip: "",
+            neighbor_asn: "",
+            multihop: "2",
+            password: "",
+            has_password: false,
+            source_address: "",
+            next_hop_self: false,
+            rr_client: false,
+          },
+        ]
+  );
+  const [pushing, setPushing] = useState(false);
+
+  // Prefix form and revoke confirmation modal state.
+  const [prefixInput, setPrefixInput] = useState("");
+  const [prefixBusy, setPrefixBusy] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => setLocation(node.location), [node.location]);
+
+  // Measures the active tab button to slide the accent underline smoothly via transform.
+  useLayoutEffect(() => {
+    const container = tabsRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    if (!activeEl) return;
+    setIndicator({ x: activeEl.offsetLeft, w: activeEl.offsetWidth });
+  }, [tab]);
+
+  async function saveLocation(event: React.FormEvent) {
+    event.preventDefault();
+    setSavingLoc(true);
+    const res = await call(`/api/v1/admin/nodes/${node.id}`, "PATCH", { location });
+    setSavingLoc(false);
+    if (!res.ok) {
+      toast.error(res.message ?? "Error");
+      return;
+    }
+    toast.ok(tDash("location_saved"));
+    router.refresh();
+  }
+
+  function updateSession<K extends keyof SessionDraft>(index: number, field: K, value: SessionDraft[K]) {
+    setSessions((prev) =>
+      prev.map((s, i) => {
+        if (i !== index) return s;
+        const next = { ...s, [field]: value };
+        // Clear rr_client automatically if neighbor ASN no longer matches local ASN.
+        if (field === "neighbor_asn" && String(value).trim() !== asn.trim()) {
+          next.rr_client = false;
+        }
+        return next;
+      })
+    );
+  }
+
+  // Switches a session card between eBGP and iBGP presets.
+  function setSessionMode(index: number, mode: "ebgp" | "ibgp") {
+    setSessions((prev) =>
+      prev.map((s, i) => {
+        if (i !== index) return s;
+        if (mode === "ibgp") {
+          return {
+            ...s,
+            neighbor_asn: asn.trim() || s.neighbor_asn,
+            next_hop_self: true,
+          };
+        }
+        return {
+          ...s,
+          neighbor_asn: s.neighbor_asn === asn.trim() ? "" : s.neighbor_asn,
+          rr_client: false,
+        };
+      })
+    );
+  }
+
+  function addSession() {
+    setSessions((prev) => [
+      ...prev,
+      {
+        name: `upstream${prev.length + 1}`,
+        neighbor_ip: "",
+        neighbor_asn: "",
+        multihop: "2",
+        password: "",
+        has_password: false,
+        source_address: "",
+        next_hop_self: false,
+        rr_client: false,
+      },
+    ]);
+  }
+
+  function removeSession(index: number) {
+    setSessions((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
+  }
+
+  async function pushConfig(event: React.FormEvent) {
+    event.preventDefault();
+    setPushing(true);
+    const payload = {
+      asn: Number(asn),
+      router_id: routerId.trim(),
+      prefixes: splitLinesOrCommas(prefixesText),
+      communities: splitCommunityLines(communitiesText),
+      sessions: sessions.map((s) => {
+        const isIbgp = Number(s.neighbor_asn) === Number(asn) && Number(asn) > 0;
+        return {
+          name: s.name.trim(),
+          neighbor_ip: s.neighbor_ip.trim(),
+          neighbor_asn: Number(s.neighbor_asn),
+          multihop: Number(s.multihop || 0),
+          password: s.password,
+          ...(s.source_address.trim() ? { source_address: s.source_address.trim() } : {}),
+          ...(s.next_hop_self ? { next_hop_self: true } : {}),
+          ...(isIbgp && s.rr_client ? { rr_client: true } : {}),
+        };
+      }),
+    };
+
+    const res = await call(`/api/v1/admin/nodes/${node.id}/desired`, "PUT", payload);
+    setPushing(false);
+    if (!res.ok) {
+      toast.error(res.message ?? "Error");
+      return;
+    }
+    toast.ok(tDash("desired_queued", { revision: String(res.data.revision) }));
+    router.refresh();
+  }
+
+  async function submitPrefix(event: React.FormEvent) {
+    event.preventDefault();
+    const cleaned = prefixInput.trim();
+    if (!cleaned) return;
+    setPrefixBusy(true);
+    const endpoint = isAdmin
+      ? `/api/v1/admin/nodes/${node.id}/prefix-authorizations`
+      : `/api/v1/nodes/${node.id}/prefix-authorization-requests`;
+    const res = await call(endpoint, "POST", { prefixes: [cleaned] });
+    setPrefixBusy(false);
+    if (!res.ok) {
+      toast.error(res.message ?? "Error");
+      return;
+    }
+    setPrefixInput("");
+    toast.ok(isAdmin ? tDash("prefix_saved") : tDash("prefix_requested"));
+    router.refresh();
+  }
+
+  async function confirmRevoke() {
+    if (!revokeTarget) return;
+    const target = revokeTarget;
+    setRevokeTarget(null);
+    const res = await call(`/api/v1/admin/nodes/${node.id}/prefix-authorizations`, "DELETE", {
+      prefixes: [target],
+    });
+    if (!res.ok) {
+      toast.error(res.message ?? "Error");
+      return;
+    }
+    toast.ok(tDash("prefix_revoked"));
+    router.refresh();
+  }
+
+  async function confirmDeleteNode() {
+    setDeleting(true);
+    const res = await call(`/api/v1/admin/nodes/${node.id}`, "DELETE");
+    setDeleting(false);
+    if (!res.ok) {
+      toast.error(res.message ?? "Error");
+      return;
+    }
+    toast.ok(tDash("node_removed"));
+    router.push("/nodes");
+    router.refresh();
+  }
+
+  const tabItems: Array<{ id: TabId; label: string }> = [
+    { id: "overview", label: t("tab_overview") },
+    { id: "config", label: t("tab_config") },
+    { id: "prefixes", label: `${t("tab_prefixes")} (${authorizedPrefixes.length})` },
+    { id: "danger", label: t("tab_danger") },
+  ];
+
+  return (
+    <>
+      <AutoRefresh seconds={15} />
+
+      <Link href="/nodes" className="back-link">
+        <Icon name="arrowLeft" size={15} />
+        {tCommon("back_to_nodes")}
+      </Link>
+
+      <div className="page-head">
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 10 }}>
+            <LiveDot lastSeen={node.last_seen_at} />
+            <h1>{node.hostname}</h1>
+            <StatusPill status={node.status} />
+          </div>
+          <div className="row muted" style={{ fontSize: 13 }}>
+            {node.location && (
+              <span className="row" style={{ gap: 5 }}>
+                <Icon name="pin" size={14} />
+                {node.location}
+              </span>
+            )}
+            <span className="num">
+              {tDash("revision_label")} {node.applied_revision}/{node.desired_revision}
+            </span>
+            <span>
+              {t("last_seen")}: <TimeAgo iso={node.last_seen_at} fallback={tCommon("never")} />
+            </span>
+          </div>
+        </div>
+
+        <button type="button" className="btn btn-secondary" onClick={() => router.refresh()}>
+          <Icon name="refresh" size={15} />
+          {tCommon("refresh")}
+        </button>
+      </div>
+
+      {node.error_code && (
+        <div className="notice notice-bad" style={{ marginBottom: 18 }} role="alert">
+          <Icon name="alert" size={16} />
+          <span>{tErr.has(node.error_code) ? tErr(node.error_code) : node.error_code}</span>
+        </div>
+      )}
+
+      <div className="tabs" role="tablist" ref={tabsRef}>
+        {tabItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            className="tab"
+            aria-selected={tab === item.id}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+        <span
+          className="tab-ind"
+          aria-hidden="true"
+          style={{ ["--x" as string]: `${indicator.x}px`, ["--w" as string]: indicator.w }}
+        />
+      </div>
+
+      {tab === "overview" && (
+        <div className="stack-lg rise">
+          <section className="card">
+            <dl className="kv">
+              <div>
+                <dt>{tDash("revision_label")}</dt>
+                <dd className="num">
+                  {node.applied_revision} / {node.desired_revision}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("last_seen")}</dt>
+                <dd>
+                  <TimeAgo iso={node.last_seen_at} fallback={tCommon("never")} />
+                </dd>
+              </div>
+              <div>
+                <dt>{tDash("location_label")}</dt>
+                <dd>{node.location || tDash("unassigned_location")}</dd>
+              </div>
+              <div>
+                <dt>ID</dt>
+                <dd className="mono" style={{ fontSize: 12 }}>
+                  {node.id.slice(0, 8)}
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <section className="card card-flush">
+            <div className="list-item">
+              <h2>{tDash("sessions_heading")}</h2>
+              <span className="pill">{node.sessions.length}</span>
+            </div>
+            {node.sessions.length === 0 ? (
+              <EmptyState icon="activity" title={tDash("no_sessions")} />
+            ) : (
+              <div className="list">
+                {node.sessions.map((s) => {
+                  const up = s.code === "SESSION_ESTABLISHED";
+                  return (
+                    <div key={s.name} className="list-item">
+                      <span className="row" style={{ gap: 8 }}>
+                        <span className={`dot ${up ? "dot-ok dot-live" : "dot-bad"}`} />
+                        <strong className="mono">{s.name}</strong>
+                      </span>
+                      <span className={`pill ${up ? "pill-ok" : "pill-bad"}`}>
+                        {up ? tDash("session_established") : tDash("session_not_established")}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <h2>{tDash("location_label")}</h2>
+            </div>
+            <form onSubmit={saveLocation} className="row">
+              <input
+                className="input"
+                style={{ maxWidth: 300 }}
+                placeholder={tDash("location_placeholder")}
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+              />
+              <button type="submit" className="btn btn-secondary" disabled={savingLoc}>
+                {savingLoc && <span className="spinner" aria-hidden="true" />}
+                {tDash("save_location_button")}
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {tab === "config" && (
+        <form onSubmit={pushConfig} className="card stack-lg rise">
+          {!config && (
+            <div className="notice">
+              <Icon name="terminal" size={16} />
+              <span>{t("no_config_yet")}</span>
+            </div>
+          )}
+
+          <div className="form-grid">
+            <label className="field">
+              <span>{tSess("form.asn_label")}</span>
+              <input
+                className="input input-mono"
+                required
+                value={asn}
+                onChange={(e) => setAsn(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>{tDash("router_id_label")}</span>
+              <input
+                className="input input-mono"
+                required
+                placeholder="198.51.100.10"
+                value={routerId}
+                onChange={(e) => setRouterId(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="grid-2">
+            <label className="field">
+              <span>{tDash("prefixes_list_label")}</span>
+              <textarea
+                className="textarea"
+                placeholder="198.51.100.0/24"
+                value={prefixesText}
+                onChange={(e) => setPrefixesText(e.target.value)}
+              />
+              <span className="hint">{tDash("prefix_optional_hint")}</span>
+            </label>
+            <label className="field">
+              <span>{tDash("communities_list_label")}</span>
+              <textarea
+                className="textarea"
+                placeholder="64515,100"
+                value={communitiesText}
+                onChange={(e) => setCommunitiesText(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="stack">
+            <div className="row-between">
+              <h2>{tSess("title")}</h2>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addSession}>
+                <Icon name="plus" size={14} />
+                {tDash("add_session_button")}
+              </button>
+            </div>
+
+            {sessions.map((session, idx) => {
+              const isIbgp = asn.trim() !== "" && session.neighbor_asn.trim() === asn.trim();
+              return (
+                <div key={idx} className="session-card">
+                  <div className="row-between">
+                    <div className="row" style={{ gap: 8 }}>
+                      <span className="pill pill-accent">#{idx + 1}</span>
+                      <div className="seg" role="group">
+                        <button
+                          type="button"
+                          aria-pressed={!isIbgp}
+                          onClick={() => setSessionMode(idx, "ebgp")}
+                        >
+                          {t("session_type_ebgp")}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={isIbgp}
+                          onClick={() => setSessionMode(idx, "ibgp")}
+                        >
+                          {t("session_type_ibgp")}
+                        </button>
+                      </div>
+                    </div>
+                    {sessions.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => removeSession(idx)}
+                      >
+                        <Icon name="trash" size={14} />
+                        {tDash("remove_session_button")}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>{tDash("session_name_label")}</span>
+                      <input
+                        className="input input-mono"
+                        required
+                        value={session.name}
+                        onChange={(e) => updateSession(idx, "name", e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{tDash("neighbor_ip_label")}</span>
+                      <input
+                        className="input input-mono"
+                        required
+                        placeholder="169.254.169.254"
+                        value={session.neighbor_ip}
+                        onChange={(e) => updateSession(idx, "neighbor_ip", e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{tDash("neighbor_asn_label")}</span>
+                      <input
+                        className="input input-mono"
+                        required
+                        placeholder={isIbgp ? asn : "64515"}
+                        value={session.neighbor_asn}
+                        onChange={(e) => updateSession(idx, "neighbor_asn", e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{tDash("multihop_label")}</span>
+                      <input
+                        className="input input-mono"
+                        value={session.multihop}
+                        onChange={(e) => updateSession(idx, "multihop", e.target.value)}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>{t("source_address_label")}</span>
+                      <input
+                        className="input input-mono"
+                        placeholder="10.0.0.1"
+                        value={session.source_address}
+                        onChange={(e) => updateSession(idx, "source_address", e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{tDash("bgp_password_label")}</span>
+                      <input
+                        className="input"
+                        type="password"
+                        placeholder={session.has_password ? t("password_kept_hint") : ""}
+                        value={session.password}
+                        onChange={(e) => updateSession(idx, "password", e.target.value)}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="row" style={{ gap: 18 }}>
+                    <label className="row" style={{ gap: 8, cursor: "pointer", fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={session.next_hop_self}
+                        onChange={(e) => updateSession(idx, "next_hop_self", e.target.checked)}
+                      />
+                      <span>{t("next_hop_self_label")}</span>
+                    </label>
+                    {isIbgp && (
+                      <label className="row" style={{ gap: 8, cursor: "pointer", fontSize: 13 }}>
+                        <input
+                          type="checkbox"
+                          checked={session.rr_client}
+                          onChange={(e) => updateSession(idx, "rr_client", e.target.checked)}
+                        />
+                        <span>{t("rr_client_label")}</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="row" style={{ justifyContent: "flex-end" }}>
+            <button type="submit" className="btn btn-primary" disabled={pushing}>
+              {pushing && <span className="spinner" aria-hidden="true" />}
+              {tDash("push_desired_button")}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {tab === "prefixes" && (
+        <div className="stack-lg rise">
+          <section className="card">
+            <div className="card-head">
+              <h2>{isAdmin ? tDash("prefix_auth_heading") : tDash("prefix_request_heading")}</h2>
+            </div>
+            <form onSubmit={submitPrefix} className="row">
+              <input
+                className="input input-mono"
+                style={{ maxWidth: 320 }}
+                required
+                placeholder={tDash("prefix_placeholder")}
+                value={prefixInput}
+                onChange={(e) => setPrefixInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary" disabled={prefixBusy}>
+                {prefixBusy && <span className="spinner" aria-hidden="true" />}
+                {isAdmin ? tDash("authorize_prefix_button") : tDash("request_prefix_button")}
+              </button>
+            </form>
+          </section>
+
+          <section className="card card-flush">
+            <div className="list-item">
+              <h2>{tDash("prefix_auth_heading")}</h2>
+              <span className="pill">{authorizedPrefixes.length}</span>
+            </div>
+            {authorizedPrefixes.length === 0 ? (
+              <EmptyState icon="shield" title={tPref("empty_authorized")} />
+            ) : (
+              <div className="list">
+                {authorizedPrefixes.map((p) => (
+                  <div key={p.prefix} className="list-item">
+                    <span className="tag">{p.prefix}</span>
+                    <div className="row">
+                      <span className="faint" style={{ fontSize: 12 }}>
+                        <TimeAgo iso={p.authorized_at} />
+                      </span>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => setRevokeTarget(p.prefix)}
+                        >
+                          {tDash("revoke_prefix_button")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {prefixRequests.length > 0 && (
+            <section className="card card-flush">
+              <div className="list-item">
+                <h2>{tDash("pending_requests_heading")}</h2>
+                <span className="pill pill-warn">{prefixRequests.length}</span>
+              </div>
+              <div className="list">
+                {prefixRequests.map((req) => (
+                  <div key={`${req.node_id}-${req.prefix}`} className="list-item">
+                    <span className="tag">{req.prefix}</span>
+                    <span className={`pill ${req.status === "approved" ? "pill-ok" : "pill-warn"}`}>
+                      {req.status === "approved" ? tPref("status_approved") : tPref("status_pending")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {tab === "danger" && (
+        <section className="card danger-zone stack rise">
+          <div>
+            <h2>{t("danger_title")}</h2>
+            <p className="muted prose" style={{ marginTop: 6 }}>
+              {t("danger_desc")}
+            </p>
+          </div>
+          <div>
+            <button type="button" className="btn btn-danger" onClick={() => setDeleteOpen(true)}>
+              <Icon name="trash" size={15} />
+              {tDash("remove_node_button")}
+            </button>
+          </div>
+        </section>
+      )}
+
+      <Modal
+        open={revokeTarget !== null}
+        onClose={() => setRevokeTarget(null)}
+        title={tPref("revoke_title")}
+        description={tDash("prefix_revoke_confirm")}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setRevokeTarget(null)}>
+              {tCommon("cancel")}
+            </button>
+            <button type="button" className="btn btn-danger" onClick={confirmRevoke}>
+              {tCommon("confirm")}
+            </button>
+          </>
+        }
+      >
+        {revokeTarget && <span className="tag">{revokeTarget}</span>}
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title={t("delete_title")}
+        description={t("delete_body", { hostname: node.hostname })}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDeleteOpen(false)}>
+              {tCommon("cancel")}
+            </button>
+            <button type="button" className="btn btn-danger" onClick={confirmDeleteNode} disabled={deleting}>
+              {deleting && <span className="spinner" aria-hidden="true" />}
+              {tDash("remove_node_button")}
+            </button>
+          </>
+        }
+      >
+        <div className="notice notice-bad">
+          <Icon name="alert" size={16} />
+          <span className="mono">{node.hostname}</span>
+        </div>
+      </Modal>
+    </>
+  );
+}

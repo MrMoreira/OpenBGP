@@ -80,10 +80,74 @@ const schema = [
     reviewed_at TEXT,
     PRIMARY KEY (node_id, prefix)
   )`,
+  `CREATE TABLE IF NOT EXISTS traffic_hourly (
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    prefix TEXT NOT NULL,
+    bucket_hour TEXT NOT NULL,
+    in_mbps REAL NOT NULL DEFAULT 0,
+    out_mbps REAL NOT NULL DEFAULT 0,
+    requests INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, prefix, bucket_hour)
+  )`,
+  `CREATE TABLE IF NOT EXISTS traffic_flows (
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    prefix TEXT NOT NULL,
+    dst_ip TEXT NOT NULL,
+    src_ip TEXT NOT NULL,
+    src_asn INTEGER NOT NULL DEFAULT 0,
+    src_as_name TEXT NOT NULL DEFAULT '',
+    src_cc TEXT NOT NULL DEFAULT '',
+    requests INTEGER NOT NULL DEFAULT 0,
+    bytes_mb REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, prefix, dst_ip, src_ip)
+  )`,
+  `CREATE TABLE IF NOT EXISTS prefix_monitors (
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    prefix TEXT NOT NULL,
+    expected_asn INTEGER NOT NULL DEFAULT 0,
+    seen_asns_json TEXT NOT NULL DEFAULT '[]',
+    rpki_status TEXT NOT NULL DEFAULT 'unknown',
+    irr_status TEXT NOT NULL DEFAULT 'unknown',
+    authorized INTEGER NOT NULL DEFAULT 0,
+    external_status TEXT NOT NULL DEFAULT 'unknown',
+    state TEXT NOT NULL DEFAULT 'warn',
+    reasons_json TEXT NOT NULL DEFAULT '[]',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    checked_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, prefix)
+  )`,
+  `CREATE TABLE IF NOT EXISTS prefix_alerts (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    prefix TEXT NOT NULL,
+    previous_state TEXT NOT NULL,
+    new_state TEXT NOT NULL,
+    reasons_json TEXT NOT NULL DEFAULT '[]',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    notified_channels_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS alert_channels (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    nonce TEXT NOT NULL,
+    ciphertext TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_enroll_tokens_expiration ON enroll_tokens(expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_nodes_owner ON nodes(owner_user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_prefix_requests_status ON prefix_authorization_requests(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_traffic_hourly_bucket ON traffic_hourly(bucket_hour)`,
+  `CREATE INDEX IF NOT EXISTS idx_traffic_flows_node ON traffic_flows(node_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_prefix_monitors_state ON prefix_monitors(state)`,
+  `CREATE INDEX IF NOT EXISTS idx_prefix_alerts_lookup ON prefix_alerts(node_id, prefix, created_at)`,
 ];
 
 // Safely adds columns to existing tables when upgrading from an older local database.
@@ -116,13 +180,23 @@ export async function getDatabase() {
           if (!message.includes("duplicate column")) throw error;
         }
       }
-      // Default registration mode is "invite" so signups stay controlled until admin changes it.
-      await client!.execute({
-        sql: `INSERT INTO app_settings (key, value, updated_at)
-              VALUES ('registration_mode', 'invite', ?)
-              ON CONFLICT(key) DO NOTHING`,
-        args: [new Date().toISOString()],
-      });
+      // Default registration mode and monitoring/feature settings (never overwrite existing choices).
+      const now = new Date().toISOString();
+      const defaultSettings: Array<[string, string]> = [
+        ["registration_mode", "invite"],
+        ["monitor_interval_seconds", "300"],
+        ["irr_sources", "RADB,RIPE,LACNIC,ARIN,APNIC,AFRINIC"],
+        ["rpki_source_url", ""],
+        ["traffic_enabled", "false"],
+      ];
+      for (const [key, value] of defaultSettings) {
+        await client!.execute({
+          sql: `INSERT INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO NOTHING`,
+          args: [key, value, now],
+        });
+      }
     })().catch((error: unknown) => {
       schemaSetup = undefined;
       throw error;

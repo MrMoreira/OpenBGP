@@ -3,6 +3,7 @@ import { decryptJson } from "@/lib/control-plane/crypto";
 import { getDatabase } from "@/lib/control-plane/db";
 import { errorResponse, jsonResponse, readJson, validNodeId } from "@/lib/control-plane/http";
 import { parseAuthorizedPrefixes } from "@/lib/control-plane/validation";
+import { runPrefixMonitoring } from "@/lib/monitoring/worker";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -51,6 +52,9 @@ export async function POST(request: Request, { params }: Context) {
         });
       }
       await tx.commit();
+      if (process.env.NODE_ENV !== "test") {
+        void runPrefixMonitoring({ nodeId: id }).catch(() => undefined);
+      }
       return jsonResponse({ authorized_prefixes: prefixes });
     } catch {
       await tx.rollback();

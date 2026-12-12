@@ -25,6 +25,8 @@ import { POST as adminPrefixAuthPost } from "@/app/api/v1/admin/nodes/[id]/prefi
 import { PUT as adminDesiredPut } from "@/app/api/v1/admin/nodes/[id]/desired/route";
 import { GET as agentDesiredGet } from "@/app/api/v1/nodes/[id]/desired/route";
 import { POST as agentStatusPost } from "@/app/api/v1/nodes/[id]/status/route";
+import { POST as agentMetricsPost } from "@/app/api/v1/nodes/[id]/metrics/route";
+import { GET as trafficGet } from "@/app/api/v1/traffic/route";
 
 // Extracts the "openbgp_session=..." cookie pair from a Set-Cookie response header.
 function extractSessionCookie(res: Response): string {
@@ -259,6 +261,56 @@ test("end-to-end HTTP flow: auth -> enroll -> prefix approval -> BGP desired pus
     { params: Promise.resolve({ id: nodeId }) }
   );
   assert.equal(statusRes.status, 204);
+
+  // 10b. VPS agent reports hourly bandwidth + flow metrics, and Alice queries /api/v1/traffic.
+  const bucketHour = `${new Date().toISOString().slice(0, 13)}:00:00Z`;
+  const metricsRes = await agentMetricsPost(
+    jsonRequest(
+      `http://localhost:3000/api/v1/nodes/${nodeId}/metrics`,
+      "POST",
+      {
+        hourly: [
+          {
+            prefix: "1.1.1.0/24",
+            bucket_hour: bucketHour,
+            in_mbps: 120.5,
+            out_mbps: 450.25,
+            requests: 15000,
+          },
+        ],
+        flows: [
+          {
+            prefix: "1.1.1.0/24",
+            dst_ip: "1.1.1.10",
+            src_ip: "198.18.1.5",
+            src_asn: 15169,
+            src_as_name: "Google LLC",
+            src_cc: "US",
+            requests: 4200,
+            bytes_mb: 312.4,
+          },
+        ],
+      },
+      agentAuth
+    ),
+    { params: Promise.resolve({ id: nodeId }) }
+  );
+  assert.equal(metricsRes.status, 204);
+
+  const trafficRes = await trafficGet(
+    jsonRequest("http://localhost:3000/api/v1/traffic", "GET", undefined, { cookie: aliceCookie })
+  );
+  assert.equal(trafficRes.status, 200);
+  const trafficBody = (await trafficRes.json()) as {
+    hasRealData: boolean;
+    nodes: Array<{ id: string }>;
+    prefixes: Array<{ cidr: string }>;
+    flows: Array<{ asn: number; srcIp: string }>;
+  };
+  assert.equal(trafficBody.hasRealData, true);
+  assert.equal(trafficBody.nodes.length, 1);
+  assert.equal(trafficBody.prefixes[0].cidr, "1.1.1.0/24");
+  assert.equal(trafficBody.flows[0].asn, 15169);
 
   // 11. Alice updates node location and lists her nodes to confirm applied status + location.
   const patchLocRes = await adminNodePatch(
