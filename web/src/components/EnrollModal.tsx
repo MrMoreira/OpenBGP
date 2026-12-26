@@ -2,7 +2,11 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { buildCloudInitYaml, buildInstallCommand } from "@/lib/install-templates";
+import {
+  buildCloudInitYaml,
+  buildInstallCommand,
+  buildInstallScriptUrl,
+} from "@/lib/install-templates";
 import { CopyButton, useApi } from "./ui/Bits";
 import { Icon } from "./ui/Icon";
 import { Modal } from "./ui/Modal";
@@ -16,12 +20,13 @@ type Props = {
   appUrl: string;
 };
 
-// Enrollment dialog offering a one-line install script, ready cloud-init with token,
-// and a reusable default cloud-init template pre-configured with this panel's URL.
+// Enrollment dialog offering a shareable installer link, one-line install script,
+// ready cloud-init with token, and a reusable default cloud-init template.
 export default function EnrollModal({ open, onClose, appUrl }: Props) {
   const tNodes = useTranslations("nodes");
   const tDash = useTranslations("dashboard");
   const tCommon = useTranslations("common");
+  const tErr = useTranslations("errors");
   const { call } = useApi();
   const toast = useToast();
 
@@ -35,7 +40,7 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
     const res = await call("/api/v1/admin/enroll-tokens", "POST");
     setBusy(false);
     if (!res.ok) {
-      toast.error(res.message ?? "Error");
+      toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
       return;
     }
     setToken(String(res.data.token ?? ""));
@@ -49,6 +54,10 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
   }
 
   const cleanLocation = location.trim();
+  const scriptUrl = buildInstallScriptUrl(appUrl);
+  const isInsecureHttp =
+    appUrl.trim().toLowerCase().startsWith("http://") &&
+    !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(appUrl.trim());
   const installCmd = buildInstallCommand({
     appUrl,
     token: token ?? undefined,
@@ -126,6 +135,13 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
           <span className="hint">{tNodes("enroll_location_hint")}</span>
         </label>
 
+        {isInsecureHttp && (
+          <div className="notice notice-warn">
+            <Icon name="alert" size={16} />
+            <span>{tNodes("enroll_https_warning")}</span>
+          </div>
+        )}
+
         {needsToken && (
           <div className="notice">
             <Icon name="key" size={16} />
@@ -133,24 +149,37 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
           </div>
         )}
 
-        {tab === "script" && token && (
-          <div className="stack">
+        {tab === "script" && (
+          <div className="stack" role="tabpanel">
             <div className="row-between">
-              <span className="label">{tNodes("enroll_script_hint")}</span>
-              <CopyButton text={installCmd} />
+              <span className="label">{tNodes("enroll_script_url_label")}</span>
+              <CopyButton text={scriptUrl} />
             </div>
-            <div className="code">{installCmd}</div>
+            <div className="code">{scriptUrl}</div>
 
-            <div className="row-between" style={{ marginTop: 4 }}>
-              <span className="label">{tDash("enroll_token_notice")}</span>
-              <CopyButton text={token} />
-            </div>
-            <div className="code">{token}</div>
+            {token && (
+              <>
+                <div className="row-between" style={{ marginTop: 4 }}>
+                  <span className="label">{tNodes("enroll_script_hint")}</span>
+                  <CopyButton text={installCmd} />
+                </div>
+                <div className="code">{installCmd}</div>
+
+                <div className="row-between" style={{ marginTop: 4 }}>
+                  <span className="label">{tDash("enroll_token_notice")}</span>
+                  <CopyButton text={token} />
+                </div>
+                <div className="code">{token}</div>
+                <span className="hint">{tNodes("enroll_token_expiry")}</span>
+              </>
+            )}
+
+            <span className="hint">{tNodes("enroll_outbound_note")}</span>
           </div>
         )}
 
         {tab === "cloudinit" && token && (
-          <div className="stack">
+          <div className="stack" role="tabpanel">
             <div className="row-between">
               <span className="label">{tNodes("enroll_cloudinit_hint")}</span>
               <CopyButton text={readyCloudInit} />
@@ -158,15 +187,21 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
             <div className="code" style={{ maxHeight: 280 }}>
               {readyCloudInit}
             </div>
+            <span className="hint">{tNodes("enroll_token_expiry")}</span>
           </div>
         )}
 
         {tab === "template" && (
-          <div className="stack">
+          <div className="stack" role="tabpanel">
             <p className="muted" style={{ fontSize: 12.5 }}>
               {tNodes("enroll_template_hint")}
             </p>
             <div className="row-between">
+              <span className="label">{tNodes("enroll_script_url_label")}</span>
+              <CopyButton text={scriptUrl} />
+            </div>
+            <div className="code">{scriptUrl}</div>
+            <div className="row-between" style={{ marginTop: 4 }}>
               <span className="label">cloud-init.yaml</span>
               <CopyButton text={defaultCloudInit} />
             </div>

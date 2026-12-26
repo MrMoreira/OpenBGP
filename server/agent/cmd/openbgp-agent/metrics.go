@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,8 +50,11 @@ func readProcNetDev() (rxBytes, txBytes, rxPackets uint64, ok bool) {
 		return 0, 0, 0, false
 	}
 	defer f.Close()
+	return parseProcNetDev(f)
+}
 
-	scanner := bufio.NewScanner(f)
+func parseProcNetDev(r io.Reader) (rxBytes, txBytes, rxPackets uint64, ok bool) {
+	scanner := bufio.NewScanner(r)
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
@@ -134,7 +138,7 @@ func startMetricsLoop(api string, cred *Credential, tracker *metricsTracker) {
 }
 
 func reportMetrics(api string, c *Credential, hourly []HourlyMetric) {
-	if c == nil || c.NodeID == "" || len(hourly) == 0 {
+	if c == nil || !isValidNodeID(c.NodeID) || len(hourly) == 0 {
 		return
 	}
 	body, err := json.Marshal(map[string]any{"hourly": hourly})

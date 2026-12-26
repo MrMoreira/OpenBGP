@@ -91,3 +91,87 @@ func TestValidateBGPPassword(t *testing.T) {
 		t.Fatalf("expected safe password to pass: %v", err)
 	}
 }
+
+func TestValidateDesiredRejects6to4AndBroadcast(t *testing.T) {
+	d := validDesired()
+	d.Prefixes = []string{"192.88.99.0/24"}
+	if err := validateDesired(d); err == nil {
+		t.Fatal("expected deprecated 6to4 prefix 192.88.99.0/24 to be rejected")
+	}
+
+	d = validDesired()
+	d.Sessions[0].NeighborIP = "255.255.255.255"
+	if err := validateDesired(d); err == nil {
+		t.Fatal("expected broadcast neighbor IP to be rejected")
+	}
+
+	d = validDesired()
+	d.Sessions[0].SourceAddress = "255.255.255.255"
+	if err := validateDesired(d); err == nil {
+		t.Fatal("expected broadcast source address to be rejected")
+	}
+}
+
+func TestValidateDesiredRRClientRequiresIBGP(t *testing.T) {
+	d := validDesired()
+	d.Sessions[0].RRClient = true
+	if err := validateDesired(d); err == nil {
+		t.Fatal("expected rr_client on eBGP session to be rejected")
+	}
+
+	d.Sessions[0].NeighborASN = d.ASN
+	if err := validateDesired(d); err != nil {
+		t.Fatalf("expected rr_client on iBGP session to pass, got: %v", err)
+	}
+}
+
+func TestSanitizeHostname(t *testing.T) {
+	cases := map[string]string{
+		"vps-gru-01.example.com": "vps-gru-01.example.com",
+		"my_vps_node":            "my-vps-node",
+		"  ---bad_host.  ":       "bad-host",
+		"":                       "openbgp-node",
+		"...":                    "openbgp-node",
+	}
+	for in, want := range cases {
+		if got := sanitizeHostname(in); got != want {
+			t.Errorf("sanitizeHostname(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestIsValidNodeID(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`} {
+		if isValidNodeID(bad) {
+			t.Errorf("expected isValidNodeID(%q) to be false", bad)
+		}
+	}
+	if !isValidNodeID("550e8400-e29b-41d4-a716-446655440000") {
+		t.Error("expected valid UUID node ID to be accepted")
+	}
+}
+
+func TestValidateDesiredCommunitiesColonAndWellKnown(t *testing.T) {
+	d := validDesired()
+	d.Communities = []string{"65535:65281", "65535:65282", "65535:666", "64512:100"}
+	if err := validateDesired(d); err != nil {
+		t.Fatalf("expected well-known and colon communities to pass, got: %v", err)
+	}
+
+	// Duplicate detection must normalize colon and comma forms to the same key.
+	d = validDesired()
+	d.Communities = []string{"65535:666", "65535,666"}
+	if err := validateDesired(d); err == nil {
+		t.Fatal("expected duplicate community across colon and comma forms to be rejected")
+	}
+
+	for _, bad := range []string{"65536:1", "64512:1:2", "64512,100:200", "abc:123", "64512"} {
+		t.Run(bad, func(t *testing.T) {
+			d := validDesired()
+			d.Communities = []string{bad}
+			if err := validateDesired(d); err == nil {
+				t.Fatalf("expected invalid community %q to be rejected", bad)
+			}
+		})
+	}
+}

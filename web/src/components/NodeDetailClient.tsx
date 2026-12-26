@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { splitCommunityLines, splitLinesOrCommas } from "@/lib/format";
 import type { AuthorizedPrefix, NodeConfig, NodeItem, PrefixRequest } from "@/lib/panel-types";
+import CommunityBuilder from "./CommunityBuilder";
+import RouteTopologyMap, { type TopologyPeer, type TopologyPrefix } from "./RouteTopologyMap";
 import { AutoRefresh, EmptyState, LiveDot, StatusPill, TimeAgo, useApi } from "./ui/Bits";
 import { Icon } from "./ui/Icon";
 import { Modal } from "./ui/Modal";
@@ -14,6 +16,7 @@ import { useToast } from "./ui/Toast";
 type TabId = "overview" | "config" | "prefixes" | "danger";
 
 type SessionDraft = {
+  id: string;
   name: string;
   neighbor_ip: string;
   neighbor_asn: string;
@@ -24,6 +27,12 @@ type SessionDraft = {
   next_hop_self: boolean;
   rr_client: boolean;
 };
+
+let nextSessionDraftId = 0;
+function makeSessionDraftId(): string {
+  nextSessionDraftId += 1;
+  return `session-draft-${nextSessionDraftId}`;
+}
 
 type Props = {
   isAdmin: boolean;
@@ -46,6 +55,7 @@ export default function NodeDetailClient({
   const tDash = useTranslations("dashboard");
   const tPref = useTranslations("prefixes");
   const tSess = useTranslations("sessions");
+  const tClone = useTranslations("clone");
   const tCommon = useTranslations("common");
   const tErr = useTranslations("errors");
   const { call } = useApi();
@@ -64,9 +74,10 @@ export default function NodeDetailClient({
   const [routerId, setRouterId] = useState(config?.router_id ?? "");
   const [prefixesText, setPrefixesText] = useState((config?.prefixes ?? []).join("\n"));
   const [communitiesText, setCommunitiesText] = useState((config?.communities ?? []).join("\n"));
-  const [sessions, setSessions] = useState<SessionDraft[]>(
+  const [sessions, setSessions] = useState<SessionDraft[]>(() =>
     config?.sessions.length
       ? config.sessions.map((s) => ({
+          id: makeSessionDraftId(),
           name: s.name,
           neighbor_ip: s.neighbor_ip,
           neighbor_asn: s.neighbor_asn ? String(s.neighbor_asn) : "",
@@ -79,6 +90,7 @@ export default function NodeDetailClient({
         }))
       : [
           {
+            id: makeSessionDraftId(),
             name: "upstream1",
             neighbor_ip: "",
             neighbor_asn: "",
@@ -99,6 +111,15 @@ export default function NodeDetailClient({
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Clone / duplicate BGP config modal state (Anycast / multi-node).
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneTargets, setCloneTargets] = useState<NodeItem[]>([]);
+  const [loadingTargets, setLoadingTargets] = useState(false);
+  const [cloneTargetId, setCloneTargetId] = useState("");
+  const [cloneKeepRouterId, setCloneKeepRouterId] = useState(false);
+  const [cloneRouterId, setCloneRouterId] = useState("");
+  const [cloning, setCloning] = useState(false);
 
   useEffect(() => setLocation(node.location), [node.location]);
 
@@ -163,6 +184,7 @@ export default function NodeDetailClient({
     setSessions((prev) => [
       ...prev,
       {
+        id: makeSessionDraftId(),
         name: `upstream${prev.length + 1}`,
         neighbor_ip: "",
         neighbor_asn: "",
@@ -260,12 +282,88 @@ export default function NodeDetailClient({
     router.refresh();
   }
 
+  async function openCloneModal() {
+    setCloneOpen(true);
+    setCloneKeepRouterId(false);
+    setCloneRouterId("");
+    setLoadingTargets(true);
+    const res = await call("/api/v1/nodes", "GET");
+    setLoadingTargets(false);
+    if (!res.ok) {
+      toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
+      return;
+    }
+    const list = Array.isArray(res.data.nodes) ? (res.data.nodes as NodeItem[]) : [];
+    const others = list.filter((item) => item.id !== node.id);
+    setCloneTargets(others);
+    setCloneTargetId(others[0]?.id ?? "");
+  }
+
+  async function submitClone(event: React.FormEvent) {
+    event.preventDefault();
+    if (!cloneTargetId) return;
+    setCloning(true);
+    const payload: Record<string, unknown> = {
+      target_node_id: cloneTargetId,
+      keepRouterId: cloneKeepRouterId,
+    };
+    if (!cloneKeepRouterId && cloneRouterId.trim()) {
+      payload.router_id = cloneRouterId.trim();
+    }
+    const res = await call(`/api/v1/nodes/${node.id}/clone`, "POST", payload);
+    setCloning(false);
+    if (!res.ok) {
+      toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
+      return;
+    }
+    setCloneOpen(false);
+    const rev = String(res.data.revision ?? 1);
+    const skipped = Array.isArray(res.data.skipped_prefixes) ? res.data.skipped_prefixes.length : 0;
+    if (res.data.needs_router_id) {
+      toast.ok(tClone("success_needs_router_id", { revision: rev }));
+    } else if (skipped > 0) {
+      toast.ok(tClone("success_skipped", { revision: rev, skipped }));
+    } else {
+      toast.ok(tClone("success", { revision: rev }));
+    }
+    router.refresh();
+  }
+
   const tabItems: Array<{ id: TabId; label: string }> = [
     { id: "overview", label: t("tab_overview") },
     { id: "config", label: t("tab_config") },
     { id: "prefixes", label: `${t("tab_prefixes")} (${authorizedPrefixes.length})` },
     { id: "danger", label: t("tab_danger") },
   ];
+
+  // Build per-node topology view combining configured BGP state and live session health.
+  const topologyPrefixes: TopologyPrefix[] = Array.from(
+    new Set([...(config?.prefixes ?? []), ...authorizedPrefixes.map((p) => p.prefix)])
+  ).map((prefix) => ({ prefix, nodeIds: [node.id] }));
+
+  const liveSessionMap = new Map(node.sessions.map((s) => [s.name, s.code]));
+  const topologyPeers: TopologyPeer[] = config?.sessions.length
+    ? config.sessions.map((s) => {
+        const code = liveSessionMap.get(s.name);
+        const state: TopologyPeer["state"] =
+          code === "SESSION_ESTABLISHED" ? "established" : code ? "down" : "pending";
+        const subtitleParts: string[] = [];
+        if (s.neighbor_asn) subtitleParts.push(`AS${s.neighbor_asn}`);
+        if (s.neighbor_ip) subtitleParts.push(s.neighbor_ip);
+        return {
+          key: `${node.id}:${s.name}`,
+          name: s.name,
+          subtitle: subtitleParts.join(" · ") || undefined,
+          nodeId: node.id,
+          state,
+        };
+      })
+    : node.sessions.map((s) => ({
+        key: `${node.id}:${s.name}`,
+        name: s.name,
+        nodeId: node.id,
+        state: s.code === "SESSION_ESTABLISHED" ? "established" : "down",
+      }));
 
   return (
     <>
@@ -299,10 +397,18 @@ export default function NodeDetailClient({
           </div>
         </div>
 
-        <button type="button" className="btn btn-secondary" onClick={() => router.refresh()}>
-          <Icon name="refresh" size={15} />
-          {tCommon("refresh")}
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          {isAdmin && config && (
+            <button type="button" className="btn btn-secondary" onClick={openCloneModal}>
+              <Icon name="copy" size={15} />
+              {tClone("button")}
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary" onClick={() => router.refresh()}>
+            <Icon name="refresh" size={15} />
+            {tCommon("refresh")}
+          </button>
+        </div>
       </div>
 
       {node.error_code && (
@@ -360,6 +466,14 @@ export default function NodeDetailClient({
               </div>
             </dl>
           </section>
+
+          <RouteTopologyMap
+            nodes={[node]}
+            prefixes={topologyPrefixes}
+            peers={topologyPeers}
+            communities={config?.communities ?? []}
+            nodeAsns={{ [node.id]: config?.asn ?? null }}
+          />
 
           <section className="card card-flush">
             <div className="list-item">
@@ -451,15 +565,7 @@ export default function NodeDetailClient({
               />
               <span className="hint">{tDash("prefix_optional_hint")}</span>
             </label>
-            <label className="field">
-              <span>{tDash("communities_list_label")}</span>
-              <textarea
-                className="textarea"
-                placeholder="64515,100"
-                value={communitiesText}
-                onChange={(e) => setCommunitiesText(e.target.value)}
-              />
-            </label>
+            <CommunityBuilder value={communitiesText} onChange={setCommunitiesText} />
           </div>
 
           <div className="stack">
@@ -474,7 +580,7 @@ export default function NodeDetailClient({
             {sessions.map((session, idx) => {
               const isIbgp = asn.trim() !== "" && session.neighbor_asn.trim() === asn.trim();
               return (
-                <div key={idx} className="session-card">
+                <div key={session.id} className="session-card">
                   <div className="row-between">
                     <div className="row" style={{ gap: 8 }}>
                       <span className="pill pill-accent">#{idx + 1}</span>
@@ -712,6 +818,85 @@ export default function NodeDetailClient({
         }
       >
         {revokeTarget && <span className="tag">{revokeTarget}</span>}
+      </Modal>
+
+      <Modal
+        open={cloneOpen}
+        onClose={() => setCloneOpen(false)}
+        title={tClone("title")}
+        description={tClone("desc", { hostname: node.hostname })}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setCloneOpen(false)}>
+              {tCommon("cancel")}
+            </button>
+            <button
+              type="submit"
+              form="clone-config-form"
+              className="btn btn-primary"
+              disabled={cloning || loadingTargets || !cloneTargetId}
+            >
+              {cloning && <span className="spinner" aria-hidden="true" />}
+              <Icon name="copy" size={15} />
+              {tClone("submit")}
+            </button>
+          </>
+        }
+      >
+        <form id="clone-config-form" onSubmit={submitClone} className="stack">
+          {loadingTargets ? (
+            <div className="row muted" style={{ gap: 8 }}>
+              <span className="spinner" aria-hidden="true" />
+              <span>{tClone("loading")}</span>
+            </div>
+          ) : cloneTargets.length === 0 ? (
+            <div className="notice">
+              <Icon name="server" size={16} />
+              <span>{tClone("no_targets")}</span>
+            </div>
+          ) : (
+            <>
+              <label className="field">
+                <span>{tClone("target_label")}</span>
+                <select
+                  className="select"
+                  value={cloneTargetId}
+                  onChange={(e) => setCloneTargetId(e.target.value)}
+                  required
+                >
+                  {cloneTargets.map((target) => (
+                    <option key={target.id} value={target.id}>
+                      {target.hostname}
+                      {target.location ? ` (${target.location})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="row" style={{ gap: 8, cursor: "pointer", fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={cloneKeepRouterId}
+                  onChange={(e) => setCloneKeepRouterId(e.target.checked)}
+                />
+                <span>{tClone("keep_router_id_label")}</span>
+              </label>
+
+              {!cloneKeepRouterId && (
+                <label className="field">
+                  <span>{tClone("router_id_label")}</span>
+                  <input
+                    className="input input-mono"
+                    placeholder="198.51.100.20"
+                    value={cloneRouterId}
+                    onChange={(e) => setCloneRouterId(e.target.value)}
+                  />
+                  <span className="hint">{tClone("router_id_hint")}</span>
+                </label>
+              )}
+            </>
+          )}
+        </form>
       </Modal>
 
       <Modal

@@ -19,20 +19,27 @@ export function Modal({ open, onClose, title, description, children, footer }: M
   const t = useTranslations("common");
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
   const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !mounted) return;
     const previous = document.activeElement as HTMLElement | null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const focusable = dialogRef.current?.querySelector<HTMLElement>("input, textarea, select, button:not([data-close])");
+    const focusable = dialogRef.current?.querySelector<HTMLElement>(
+      "input, textarea, select, button:not([data-close])"
+    );
     (focusable ?? dialogRef.current)?.focus();
 
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") onCloseRef.current();
     }
     document.addEventListener("keydown", onKey);
     return () => {
@@ -40,7 +47,7 @@ export function Modal({ open, onClose, title, description, children, footer }: M
       document.body.style.overflow = overflow;
       previous?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open, mounted]);
 
   if (!open || !mounted) return null;
 

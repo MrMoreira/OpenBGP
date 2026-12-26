@@ -84,6 +84,24 @@ export function parseAuthorizedPrefixes(value: unknown): string[] | null {
   return parsePrefixes(value.prefixes);
 }
 
+// Validates and normalizes a standard BGP community ("ASN:VALUE" or "ASN,VALUE")
+// into BIRD 2's comma-separated tuple form ("ASN,VALUE").
+export function normalizeCommunity(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  const match = /^(0|[1-9][0-9]{0,4})[,:](0|[1-9][0-9]{0,4})$/.exec(trimmed);
+  if (!match) return null;
+  const left = Number(match[1]);
+  const right = Number(match[2]);
+  if (left > 65535 || right > 65535) return null;
+  return `${left},${right}`;
+}
+
+// Validates an IPv4 address string without CIDR length.
+export function isValidIpv4(value: unknown): value is string {
+  return typeof value === "string" && parseIpv4(value) !== null;
+}
+
 export function parseDesired(value: unknown): DesiredInput | null {
   if (!record(value) || !onlyKeys(value, ["asn", "router_id", "prefixes", "communities", "sessions"])) return null;
   if (!Number.isInteger(value.asn) || Number(value.asn) < 1 || Number(value.asn) > 4294967295) return null;
@@ -96,11 +114,10 @@ export function parseDesired(value: unknown): DesiredInput | null {
   const communities: string[] = [];
   const communitySet = new Set<string>();
   for (const item of value.communities) {
-    if (typeof item !== "string" || !/^(0|[1-9][0-9]{0,4}),(0|[1-9][0-9]{0,4})$/.test(item)) return null;
-    const [left, right] = item.split(",").map(Number);
-    if (left > 65535 || right > 65535 || communitySet.has(item)) return null;
-    communities.push(item);
-    communitySet.add(item);
+    const normalized = normalizeCommunity(item);
+    if (!normalized || communitySet.has(normalized)) return null;
+    communities.push(normalized);
+    communitySet.add(normalized);
   }
 
   const sessions: DesiredInput["sessions"] = [];

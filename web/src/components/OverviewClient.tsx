@@ -7,6 +7,7 @@ import { isOnline, needsAttention, sessionsUp } from "@/lib/format";
 import type { NodeItem } from "@/lib/panel-types";
 import EnrollModal from "./EnrollModal";
 import NodeCard from "./NodeCard";
+import RouteTopologyMap from "./RouteTopologyMap";
 import { AutoRefresh, EmptyState } from "./ui/Bits";
 import { Icon } from "./ui/Icon";
 
@@ -130,6 +131,10 @@ export default function OverviewClient({
         </section>
       ) : (
         <>
+          <div style={{ marginTop: 22 }}>
+            <RouteTopologyMap nodes={nodes} interactive />
+          </div>
+
           {alertNodes.length > 0 && (
             <>
               <div className="section-label">

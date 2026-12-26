@@ -1,34 +1,55 @@
 // Shared generators for VPS install commands, shell installer, and cloud-init templates.
 // Keeps the panel UI and /api/v1/install.sh consistent with zero hardcoded domains.
 
-// Sanitizes a URL by trimming whitespace and trailing slashes.
+// Sanitizes a URL by trimming whitespace, control characters, and trailing slashes.
 export function normalizeAppUrl(appUrl: string): string {
-  return appUrl.trim().replace(/\/+$/, "");
+  return appUrl.replace(/[\r\n\t\0]/g, "").trim().replace(/\/+$/, "");
+}
+
+// Strips control characters and newlines from single-line config values (e.g. location).
+function sanitizeSingleLine(value: string): string {
+  return value.replace(/[\r\n\t\0]/g, "").trim();
+}
+
+// POSIX single-quote escaping: wraps in single quotes and escapes embedded single quotes.
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+// Escapes a value for safe interpolation inside a double-quoted shell string.
+function escapeDoubleQuoted(value: string): string {
+  return value.replace(/[\\"$`]/g, "\\$&");
 }
 
 // Resolves the base URL where openbgp-agent binaries are hosted.
 function resolveReleaseBase(appUrl: string, releaseBaseUrl?: string): string {
-  const custom = releaseBaseUrl?.trim();
-  if (custom) return custom.replace(/\/+$/, "");
+  const custom = releaseBaseUrl ? normalizeAppUrl(releaseBaseUrl) : "";
+  if (custom) return custom;
   return `${normalizeAppUrl(appUrl)}/downloads`;
 }
 
+// Builds the clean, secret-free shareable URL for the POSIX installer script.
+export function buildInstallScriptUrl(appUrl: string): string {
+  return `${normalizeAppUrl(appUrl)}/api/v1/install.sh`;
+}
+
 // Builds a one-line shell command that downloads and runs the panel's installer script.
+// Tokens are passed via environment variables so they never appear in HTTP access logs.
 export function buildInstallCommand(options: {
   appUrl: string;
   token?: string;
   location?: string;
 }): string {
-  const base = normalizeAppUrl(options.appUrl);
+  const scriptUrl = buildInstallScriptUrl(options.appUrl);
   const envParts: string[] = [];
-  const token = options.token?.trim();
-  const location = options.location?.trim();
+  const token = options.token ? sanitizeSingleLine(options.token) : "";
+  const location = options.location ? sanitizeSingleLine(options.location) : "";
 
-  if (token) envParts.push(`OPENBGP_TOKEN='${token}'`);
-  if (location) envParts.push(`OPENBGP_LOCATION='${location.replace(/'/g, "")}'`);
+  if (token) envParts.push(`OPENBGP_TOKEN=${shellQuote(token)}`);
+  if (location) envParts.push(`OPENBGP_LOCATION=${shellQuote(location)}`);
 
   const envPrefix = envParts.length ? `${envParts.join(" ")} ` : "";
-  return `curl -fsSL ${base}/api/v1/install.sh | sudo ${envPrefix}sh`;
+  return `curl -fsSL ${scriptUrl} | sudo ${envPrefix}sh`;
 }
 
 // Builds a cloud-init YAML file.
@@ -41,8 +62,8 @@ export function buildCloudInitYaml(options: {
   releaseBaseUrl?: string;
 }): string {
   const base = normalizeAppUrl(options.appUrl);
-  const token = options.token?.trim();
-  const location = options.location?.trim();
+  const token = options.token ? sanitizeSingleLine(options.token) : "";
+  const location = options.location ? sanitizeSingleLine(options.location) : "";
   const releaseBase = resolveReleaseBase(base, options.releaseBaseUrl);
 
   const envLines = [`      OPENBGP_API=${base}`];
@@ -53,7 +74,7 @@ export function buildCloudInitYaml(options: {
         `  - path: /etc/openbgp/enroll.token`,
         `    permissions: "0600"`,
         `    owner: root:root`,
-        `    content: "${token}"`,
+        `    content: ${JSON.stringify(token)}`,
       ]
     : [
         `  # Optional: uncomment and replace __ENROLL_TOKEN__ at provisioning time,`,
@@ -67,12 +88,14 @@ export function buildCloudInitYaml(options: {
   return [
     `#cloud-config`,
     `# OpenBGP agent cloud-init (${token ? "ready with single-use token" : "reusable default template"})`,
+    `# Outbound HTTPS only: zero open inbound ports required on this VM.`,
     `# Without /etc/openbgp/enroll.token or /etc/openbgp/credential.json, the agent stays inactive.`,
     ``,
     `package_update: true`,
     `packages:`,
     `  - bird2`,
     `  - curl`,
+    `  - ca-certificates`,
     ``,
     `write_files:`,
     ...tokenBlock,
@@ -105,17 +128,24 @@ export function buildCloudInitYaml(options: {
     `      WantedBy=multi-user.target`,
     ``,
     `runcmd:`,
-    `  - mkdir -p /etc/openbgp`,
+    `  - mkdir -p /etc/openbgp && chmod 0700 /etc/openbgp`,
     `  - |`,
+    `    set -eu`,
     `    ARCH="$(uname -m)"`,
     `    case "$ARCH" in`,
     `      x86_64|amd64) BIN="openbgp-agent-linux-amd64" ;;`,
     `      aarch64|arm64) BIN="openbgp-agent-linux-arm64" ;;`,
     `      *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;`,
     `    esac`,
-    `    curl -fsSL -o /usr/local/bin/openbgp-agent "${releaseBase}/$BIN"`,
-    `    chmod 0755 /usr/local/bin/openbgp-agent`,
+    `    TMP_BIN="$(mktemp /usr/local/bin/.openbgp-agent.XXXXXX)"`,
+    `    trap 'rm -f "$TMP_BIN"' EXIT`,
+    `    curl -fsSL --retry 3 --retry-delay 2 -o "$TMP_BIN" "${escapeDoubleQuoted(releaseBase)}/$BIN"`,
+    `    test -s "$TMP_BIN"`,
+    `    chmod 0755 "$TMP_BIN"`,
+    `    mv -f "$TMP_BIN" /usr/local/bin/openbgp-agent`,
+    `    trap - EXIT`,
     `  - systemctl daemon-reload`,
+    `  - systemctl enable --now bird >/dev/null 2>&1 || systemctl enable --now bird2 >/dev/null 2>&1 || true`,
     `  - systemctl enable --now openbgp-agent`,
   ].join("\n");
 }
@@ -131,6 +161,7 @@ export function buildInstallScript(options: {
   return [
     `#!/bin/sh`,
     `# OpenBGP VPS agent installer (generated by ${base})`,
+    `# Outbound HTTPS only: zero open inbound ports required on this VM.`,
     `# Usage: curl -fsSL ${base}/api/v1/install.sh | sudo OPENBGP_TOKEN='...' OPENBGP_LOCATION='gru-1' sh`,
     `set -eu`,
     ``,
@@ -139,28 +170,51 @@ export function buildInstallScript(options: {
     `  exit 1`,
     `fi`,
     ``,
-    `API_URL="\${OPENBGP_API:-${base}}"`,
-    `TOKEN="\${OPENBGP_TOKEN:-}"`,
-    `LOCATION="\${OPENBGP_LOCATION:-}"`,
-    `RELEASE_BASE="\${OPENBGP_RELEASE_BASE:-${releaseBase}}"`,
+    `if ! command -v systemctl >/dev/null 2>&1; then`,
+    `  echo "systemd (systemctl) is required to run openbgp-agent as a service." >&2`,
+    `  exit 1`,
+    `fi`,
     ``,
-    `# 1. Install BIRD 2 and curl using the host package manager.`,
-    `if ! command -v bird >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then`,
+    `DEFAULT_API_URL=${shellQuote(base)}`,
+    `DEFAULT_RELEASE_BASE=${shellQuote(releaseBase)}`,
+    `API_URL="\${OPENBGP_API:-$DEFAULT_API_URL}"`,
+    `TOKEN="\${OPENBGP_TOKEN:-}"`,
+    `LOCATION="$(printf '%s' "\${OPENBGP_LOCATION:-}" | tr -d '\\r\\n')"`,
+    `RELEASE_BASE="\${OPENBGP_RELEASE_BASE:-$DEFAULT_RELEASE_BASE}"`,
+    ``,
+    `case "$API_URL" in`,
+    `  https://*) ;;`,
+    `  http://*)`,
+    `    echo "Warning: OPENBGP_API uses http://. The openbgp-agent binary requires HTTPS in production." >&2`,
+    `    ;;`,
+    `  *)`,
+    `    echo "Invalid OPENBGP_API URL (expected https://...)." >&2`,
+    `    exit 1`,
+    `    ;;`,
+    `esac`,
+    ``,
+    `# 1. Install BIRD 2, curl, and CA certificates using the host package manager.`,
+    `if ! command -v bird >/dev/null 2>&1 || ! command -v birdc >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then`,
     `  if command -v apt-get >/dev/null 2>&1; then`,
     `    export DEBIAN_FRONTEND=noninteractive`,
     `    apt-get update -y`,
-    `    apt-get install -y bird2 curl`,
+    `    apt-get install -y bird2 curl ca-certificates`,
     `  elif command -v dnf >/dev/null 2>&1; then`,
-    `    dnf install -y bird curl`,
+    `    dnf install -y bird curl ca-certificates`,
     `  elif command -v yum >/dev/null 2>&1; then`,
-    `    yum install -y bird curl`,
+    `    yum install -y bird curl ca-certificates`,
     `  else`,
-    `    echo "Could not detect apt-get, dnf, or yum. Install bird2 and curl manually." >&2`,
+    `    echo "Could not detect apt-get, dnf, or yum. Install bird2, curl, and ca-certificates manually." >&2`,
     `    exit 1`,
     `  fi`,
     `fi`,
     ``,
-    `# 2. Download the openbgp-agent binary for the host CPU architecture.`,
+    `if ! command -v bird >/dev/null 2>&1 || ! command -v birdc >/dev/null 2>&1; then`,
+    `  echo "BIRD 2 (bird/birdc) is not available after package installation." >&2`,
+    `  exit 1`,
+    `fi`,
+    ``,
+    `# 2. Download the openbgp-agent binary atomically for the host CPU architecture.`,
     `ARCH="$(uname -m)"`,
     `case "$ARCH" in`,
     `  x86_64|amd64) BIN="openbgp-agent-linux-amd64" ;;`,
@@ -170,25 +224,47 @@ export function buildInstallScript(options: {
     ``,
     `mkdir -p /etc/openbgp`,
     `chmod 0700 /etc/openbgp`,
-    `curl -fsSL -o /usr/local/bin/openbgp-agent "$RELEASE_BASE/$BIN"`,
-    `chmod 0755 /usr/local/bin/openbgp-agent`,
+    ``,
+    `TMP_BIN="$(mktemp /usr/local/bin/.openbgp-agent.XXXXXX)"`,
+    `cleanup() { rm -f "$TMP_BIN"; }`,
+    `trap cleanup EXIT`,
+    ``,
+    `if ! curl -fsSL --retry 3 --retry-delay 2 -o "$TMP_BIN" "\${RELEASE_BASE%/}/$BIN" || [ ! -s "$TMP_BIN" ]; then`,
+    `  echo "Failed to download $BIN from $RELEASE_BASE. Set OPENBGP_RELEASE_BASE to a valid binary mirror." >&2`,
+    `  exit 1`,
+    `fi`,
+    `chmod 0755 "$TMP_BIN"`,
+    `mv -f "$TMP_BIN" /usr/local/bin/openbgp-agent`,
+    `trap - EXIT`,
     ``,
     `# 3. Write agent environment configuration (metrics opt-in via OPENBGP_METRICS_ENABLED=true).`,
     `{`,
-    `  printf 'OPENBGP_API=%s\\n' "$API_URL"`,
+    `  printf 'OPENBGP_API=%s\\n' "\${API_URL%/}"`,
     `  if [ -n "$LOCATION" ]; then`,
     `    printf 'OPENBGP_LOCATION=%s\\n' "$LOCATION"`,
     `  fi`,
     `  if [ "\${OPENBGP_METRICS_ENABLED:-false}" = "true" ]; then`,
     `    printf 'OPENBGP_METRICS_ENABLED=true\\n'`,
     `  fi`,
+    `  if [ -n "\${OPENBGP_POLL_INTERVAL:-}" ]; then`,
+    `    printf 'OPENBGP_POLL_INTERVAL=%s\\n' "$OPENBGP_POLL_INTERVAL"`,
+    `  fi`,
     `} > /etc/openbgp/agent.env`,
     `chmod 0644 /etc/openbgp/agent.env`,
     ``,
-    `# 4. Write the single-use enroll token if provided (otherwise agent stays inactive).`,
+    `# 4. Write the single-use enroll token securely if provided (never logged or world-readable).`,
+    `WROTE_TOKEN=0`,
     `if [ -n "$TOKEN" ]; then`,
-    `  printf '%s' "$TOKEN" > /etc/openbgp/enroll.token`,
-    `  chmod 0600 /etc/openbgp/enroll.token`,
+    `  if [ -f /etc/openbgp/credential.json ]; then`,
+    `    echo "Note: /etc/openbgp/credential.json already exists; keeping existing node credential." >&2`,
+    `  else`,
+    `    (`,
+    `      umask 077`,
+    `      printf '%s' "$TOKEN" > /etc/openbgp/enroll.token`,
+    `    )`,
+    `    chmod 0600 /etc/openbgp/enroll.token`,
+    `    WROTE_TOKEN=1`,
+    `  fi`,
     `fi`,
     ``,
     `# 5. Install hardened systemd unit (outbound HTTPS only, inactive without token/credential).`,
@@ -216,12 +292,17 @@ export function buildInstallScript(options: {
     `UNIT`,
     ``,
     `systemctl daemon-reload`,
-    `systemctl enable --now bird >/dev/null 2>&1 || true`,
-    `systemctl enable --now openbgp-agent`,
-    ``,
-    `if [ -n "$TOKEN" ]; then`,
-    `  echo "OpenBGP agent installed and enrolling with $API_URL"`,
+    `systemctl enable --now bird >/dev/null 2>&1 || systemctl enable --now bird2 >/dev/null 2>&1 || true`,
+    `systemctl enable openbgp-agent >/dev/null 2>&1 || true`,
+    `if [ "$WROTE_TOKEN" -eq 1 ]; then`,
+    `  systemctl restart openbgp-agent`,
+    `  echo "OpenBGP agent installed and enrolling with \${API_URL%/}"`,
+    `  echo "Check status with: journalctl -u openbgp-agent -n 20 --no-pager"`,
+    `elif [ -f /etc/openbgp/credential.json ]; then`,
+    `  systemctl restart openbgp-agent`,
+    `  echo "OpenBGP agent updated and restarted for \${API_URL%/}"`,
     `else`,
+    `  systemctl start openbgp-agent >/dev/null 2>&1 || true`,
     `  echo "OpenBGP agent installed (inactive). Write a token to /etc/openbgp/enroll.token and run: systemctl start openbgp-agent"`,
     `fi`,
   ].join("\n");

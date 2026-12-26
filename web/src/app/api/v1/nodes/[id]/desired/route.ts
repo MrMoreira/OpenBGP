@@ -40,6 +40,11 @@ export async function GET(request: Request, { params }: Context) {
           `node:${id}:revision:${Number(row.revision)}`
         );
         if (desired.revision !== Number(row.revision)) return errorResponse("SERVICE_UNAVAILABLE", 503);
+        // Cloned configs clear router_id by default to prevent Anycast collisions;
+        // hold delivery until the operator sets a unique router_id on this node.
+        if (typeof desired.router_id !== "string" || desired.router_id.trim() === "") {
+          break;
+        }
         return jsonResponse(desired);
       }
       if (Date.now() >= deadline) break;

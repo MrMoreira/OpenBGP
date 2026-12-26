@@ -1,12 +1,14 @@
 #cloud-config
 # OpenBGP agent installer for cloud-init.
-# The provider/panel replaces __ENROLL_TOKEN__ and __API_URL__ when the VPS is created.
-# Without a token (or credential) the agent service stays inactive.
+# Outbound HTTPS only: zero open inbound ports required on this VM.
+# The provider/panel replaces __ENROLL_TOKEN__, __API_URL__, and __RELEASE_BASE__ when the VPS is created.
+# Without /etc/openbgp/enroll.token or /etc/openbgp/credential.json the agent service stays inactive.
 
 package_update: true
 packages:
   - bird2
   - curl
+  - ca-certificates
 
 write_files:
   - path: /etc/openbgp/enroll.token
@@ -43,7 +45,22 @@ write_files:
       WantedBy=multi-user.target
 
 runcmd:
-  - curl -fsSL -o /usr/local/bin/openbgp-agent https://github.com/YOUR_USER/openbgp/releases/latest/download/openbgp-agent-linux-amd64
-  - chmod +x /usr/local/bin/openbgp-agent
+  - mkdir -p /etc/openbgp && chmod 0700 /etc/openbgp
+  - |
+    set -eu
+    ARCH="$(uname -m)"
+    case "$ARCH" in
+      x86_64|amd64) BIN="openbgp-agent-linux-amd64" ;;
+      aarch64|arm64) BIN="openbgp-agent-linux-arm64" ;;
+      *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+    esac
+    TMP_BIN="$(mktemp /usr/local/bin/.openbgp-agent.XXXXXX)"
+    trap 'rm -f "$TMP_BIN"' EXIT
+    curl -fsSL --retry 3 --retry-delay 2 -o "$TMP_BIN" "__RELEASE_BASE__/$BIN"
+    test -s "$TMP_BIN"
+    chmod 0755 "$TMP_BIN"
+    mv -f "$TMP_BIN" /usr/local/bin/openbgp-agent
+    trap - EXIT
   - systemctl daemon-reload
+  - systemctl enable --now bird >/dev/null 2>&1 || systemctl enable --now bird2 >/dev/null 2>&1 || true
   - systemctl enable --now openbgp-agent

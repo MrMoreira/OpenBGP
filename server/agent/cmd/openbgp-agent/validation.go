@@ -22,6 +22,7 @@ var deniedPrefixRanges = mustParsePrefixes([]string{
 	"172.16.0.0/12",
 	"192.0.0.0/24",
 	"192.0.2.0/24",
+	"192.88.99.0/24",
 	"192.168.0.0/16",
 	"198.18.0.0/15",
 	"198.51.100.0/24",
@@ -42,6 +43,37 @@ func mustParsePrefixes(values []string) []netip.Prefix {
 		out = append(out, netip.MustParsePrefix(value))
 	}
 	return out
+}
+
+var limitedBroadcastV4 = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+func isValidNodeID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\")
+}
+
+func isValidPeerIPv4(addr netip.Addr) bool {
+	return addr.Is4() && !addr.IsUnspecified() && !addr.IsMulticast() && addr != limitedBroadcastV4
+}
+
+// sanitizeHostname normalizes os.Hostname() to match the control plane's
+// enroll contract: ^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$ (max 253 chars).
+func sanitizeHostname(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), ".-")
+	if len(s) > 253 {
+		s = strings.TrimRight(s[:253], ".-")
+	}
+	if s == "" {
+		return "openbgp-node"
+	}
+	return s
 }
 
 func prefixesOverlap(a, b netip.Prefix) bool {
@@ -97,7 +129,7 @@ func validateDesired(d *Desired) error {
 		seenSessions[session.Name] = struct{}{}
 
 		neighbor, err := netip.ParseAddr(session.NeighborIP)
-		if err != nil || !neighbor.Is4() || neighbor.IsUnspecified() || neighbor.IsMulticast() {
+		if err != nil || !isValidPeerIPv4(neighbor) {
 			return fail(codeConfigInvalid, "BGP neighbor must be a valid unicast IPv4 address for session %s", session.Name)
 		}
 		if session.NeighborASN == 0 || session.Multihop < 0 || session.Multihop > 255 {
@@ -105,7 +137,7 @@ func validateDesired(d *Desired) error {
 		}
 		if session.SourceAddress != "" {
 			src, err := netip.ParseAddr(session.SourceAddress)
-			if err != nil || !src.Is4() || src.IsUnspecified() || src.IsMulticast() {
+			if err != nil || !isValidPeerIPv4(src) {
 				return fail(codeConfigInvalid, "source address must be a valid unicast IPv4 address for session %s", session.Name)
 			}
 		}
@@ -120,23 +152,47 @@ func validateDesired(d *Desired) error {
 
 	seenCommunities := make(map[string]struct{}, len(d.Communities))
 	for _, community := range d.Communities {
-		parts := strings.Split(community, ",")
-		if len(parts) != 2 {
-			return fail(codeConfigInvalid, "unsupported standard community format: %s", community)
+		normalized, err := normalizeCommunity(community)
+		if err != nil {
+			return fail(codeConfigInvalid, "invalid standard community: %s", community)
 		}
-		for _, part := range parts {
-			value, err := strconv.ParseUint(strings.TrimSpace(part), 10, 16)
-			if err != nil || value > 65535 {
-				return fail(codeConfigInvalid, "invalid standard community: %s", community)
-			}
-		}
-		normalized := strings.TrimSpace(parts[0]) + "," + strings.TrimSpace(parts[1])
 		if _, exists := seenCommunities[normalized]; exists {
 			return fail(codeConfigInvalid, "duplicate community: %s", normalized)
 		}
 		seenCommunities[normalized] = struct{}{}
 	}
 	return nil
+}
+
+// normalizeCommunity accepts standard BGP communities in either "ASN,VALUE" or
+// "ASN:VALUE" form (including well-known values like 65535:65281, 65535:65282,
+// and 65535:666) and returns the canonical BIRD 2 tuple form "ASN,VALUE".
+func normalizeCommunity(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	hasComma := strings.Contains(trimmed, ",")
+	hasColon := strings.Contains(trimmed, ":")
+	if hasComma == hasColon {
+		return "", fmt.Errorf("unsupported community separator")
+	}
+	sep := ","
+	if hasColon {
+		sep = ":"
+	}
+	parts := strings.Split(trimmed, sep)
+	if len(parts) != 2 {
+		return "", fmt.Errorf("invalid community format")
+	}
+	leftText := strings.TrimSpace(parts[0])
+	rightText := strings.TrimSpace(parts[1])
+	left, err := strconv.ParseUint(leftText, 10, 16)
+	if err != nil || left > 65535 {
+		return "", fmt.Errorf("invalid community ASN")
+	}
+	right, err := strconv.ParseUint(rightText, 10, 16)
+	if err != nil || right > 65535 {
+		return "", fmt.Errorf("invalid community value")
+	}
+	return strconv.FormatUint(left, 10) + "," + strconv.FormatUint(right, 10), nil
 }
 
 func validateBGPPassword(password string) error {

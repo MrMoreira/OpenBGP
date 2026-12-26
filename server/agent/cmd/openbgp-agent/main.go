@@ -29,6 +29,10 @@ const (
 	tokenPath = "/etc/openbgp/enroll.token"
 	credPath  = "/etc/openbgp/credential.json"
 	birdConf  = "/etc/bird/bird.conf"
+
+	birdValidateTimeout  = 10 * time.Second
+	birdControlTimeout   = 15 * time.Second
+	statusReportInterval = 60 * time.Second
 )
 
 // Error codes reported to the panel. Keep in sync with errors.* in web/languages/en.json.
@@ -171,7 +175,12 @@ func main() {
 		go startMetricsLoop(api, cred, metrics)
 	}
 
-	var rev int64
+	var (
+		rev          int64
+		lastApplied  *Desired
+		lastStates   []SessionState
+		lastReportAt time.Time
+	)
 	for {
 		d, err := poll(api, cred, rev)
 		if err != nil {
@@ -180,6 +189,14 @@ func main() {
 			continue
 		}
 		if d == nil { // 204: nothing changed
+			if lastApplied != nil {
+				states := birdSessionStates(lastApplied.Sessions)
+				if !sessionStatesEqual(states, lastStates) || time.Since(lastReportAt) >= statusReportInterval {
+					reportWithStates(api, cred, lastApplied.Revision, "applied", "", states)
+					lastStates = states
+					lastReportAt = time.Now()
+				}
+			}
 			time.Sleep(pollInterval)
 			continue
 		}
@@ -194,12 +211,16 @@ func main() {
 			log.Printf("apply rev %d failed: %s", d.Revision, code)
 			report(api, cred, d, "failed", code)
 			rev = d.Revision // don't loop on a bad revision; wait for a new one
+			lastReportAt = time.Now()
 			continue
 		}
 
 		rev = d.Revision
+		lastApplied = d
 		metrics.SetPrefixes(d.Prefixes)
-		report(api, cred, d, "applied", "")
+		lastStates = birdSessionStates(d.Sessions)
+		reportWithStates(api, cred, d.Revision, "applied", "", lastStates)
+		lastReportAt = time.Now()
 		log.Printf("revision %d applied", d.Revision)
 	}
 }
@@ -229,7 +250,7 @@ func loadOrEnroll(api string) (*Credential, error) {
 	// Optional location label (e.g. "gru-1", "us-east") lets the panel group nodes by region.
 	payload := map[string]string{
 		"token":    token,
-		"hostname": host,
+		"hostname": sanitizeHostname(host),
 	}
 	if location := strings.TrimSpace(os.Getenv("OPENBGP_LOCATION")); location != "" {
 		payload["location"] = location
@@ -260,7 +281,7 @@ func loadOrEnroll(api string) (*Credential, error) {
 }
 
 func poll(api string, c *Credential, rev int64) (*Desired, error) {
-	if c.NodeID == "" || c.NodeID == "." || c.NodeID == ".." || strings.ContainsAny(c.NodeID, "/\\") {
+	if !isValidNodeID(c.NodeID) {
 		return nil, errors.New("invalid node identifier")
 	}
 	endpoint := fmt.Sprintf("%s/api/v1/nodes/%s/desired?rev=%d", api, url.PathEscape(c.NodeID), rev)
@@ -291,17 +312,24 @@ func poll(api string, c *Credential, rev int64) (*Desired, error) {
 }
 
 func report(api string, c *Credential, d *Desired, status, code string) {
-	if c.NodeID == "" || c.NodeID == "." || c.NodeID == ".." || strings.ContainsAny(c.NodeID, "/\\") {
-		return
-	}
 	if d == nil {
 		return
 	}
+	reportWithStates(api, c, d.Revision, status, code, birdSessionStates(d.Sessions))
+}
+
+func reportWithStates(api string, c *Credential, revision int64, status, code string, states []SessionState) {
+	if !isValidNodeID(c.NodeID) {
+		return
+	}
+	if states == nil {
+		states = []SessionState{}
+	}
 	body, _ := json.Marshal(map[string]any{
-		"revision": d.Revision,
+		"revision": revision,
 		"status":   status, // "applied" | "failed"
 		"code":     code,   // machine-readable, translated by the panel
-		"sessions": birdSessionStates(d.Sessions),
+		"sessions": states,
 	})
 	endpoint := fmt.Sprintf("%s/api/v1/nodes/%s/status", api, url.PathEscape(c.NodeID))
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
@@ -315,9 +343,19 @@ func report(api string, c *Credential, d *Desired, status, code string) {
 	}
 }
 
+func runCommandWithTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
 func birdProtocols() string {
-	out, _ := exec.Command("birdc", "show", "protocols").CombinedOutput()
+	out, _ := runCommandWithTimeout(birdControlTimeout, "birdc", "show", "protocols")
 	return string(out)
+}
+
+func birdcUndo() {
+	_, _ = runCommandWithTimeout(birdControlTimeout, "birdc", "configure", "undo")
 }
 
 type SessionState struct {
@@ -325,12 +363,145 @@ type SessionState struct {
 	Code string `json:"code"`
 }
 
+func sessionStatesEqual(a, b []SessionState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// BirdProtocol represents a parsed row from `birdc show protocols`.
+type BirdProtocol struct {
+	Name  string
+	Proto string
+	Table string
+	State string
+	Since string
+	Info  string
+}
+
+// BirdProtocolDetail holds parsed telemetry from `birdc show protocols all <name>`.
+type BirdProtocolDetail struct {
+	Name            string
+	Proto           string
+	State           string
+	Since           string
+	Info            string
+	NeighborAddress string
+	NeighborASN     uint32
+	RoutesImported  int64
+	RoutesExported  int64
+}
+
+func parseBirdProtocols(output string) map[string]BirdProtocol {
+	protocols := make(map[string]BirdProtocol)
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		// Skip header and BIRD greeting lines.
+		if fields[0] == "Name" || fields[0] == "BIRD" || fields[0] == "birdc" {
+			continue
+		}
+		p := BirdProtocol{
+			Name:  fields[0],
+			Proto: fields[1],
+			Table: fields[2],
+			State: fields[3],
+			Since: fields[4],
+		}
+		// BIRD 2 timestamps may be split across two fields ("2026-12-26 12:34:56").
+		infoStart := 5
+		if len(fields) >= 6 && strings.Contains(fields[4], "-") && strings.Contains(fields[5], ":") {
+			p.Since = fields[4] + " " + fields[5]
+			infoStart = 6
+		}
+		if infoStart < len(fields) {
+			p.Info = strings.Join(fields[infoStart:], " ")
+		}
+		protocols[p.Name] = p
+	}
+	return protocols
+}
+
+func isSessionEstablished(protocols map[string]BirdProtocol, name string) bool {
+	p, ok := protocols[name]
+	if !ok {
+		return false
+	}
+	if !strings.EqualFold(p.Proto, "BGP") || !strings.EqualFold(p.State, "up") {
+		return false
+	}
+	return p.Info == "Established" || strings.HasPrefix(p.Info, "Established ")
+}
+
+func parseBirdProtocolDetail(output string) BirdProtocolDetail {
+	var d BirdProtocolDetail
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if d.Name == "" && len(fields) >= 5 && fields[0] != "Name" && fields[0] != "BIRD" && fields[0] != "birdc" {
+			if strings.EqualFold(fields[1], "BGP") {
+				parsed := parseBirdProtocols(line)
+				if p, ok := parsed[fields[0]]; ok {
+					d.Name = p.Name
+					d.Proto = p.Proto
+					d.State = p.State
+					d.Since = p.Since
+					d.Info = p.Info
+					continue
+				}
+			}
+		}
+		if strings.HasPrefix(trimmed, "Neighbor address:") {
+			d.NeighborAddress = strings.TrimSpace(strings.TrimPrefix(trimmed, "Neighbor address:"))
+		} else if strings.HasPrefix(trimmed, "Neighbor AS:") {
+			if asn, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(trimmed, "Neighbor AS:")), 10, 32); err == nil {
+				d.NeighborASN = uint32(asn)
+			}
+		} else if strings.HasPrefix(trimmed, "Routes:") {
+			// BIRD 2 format: "Routes: 0 imported, 1 exported, 1 preferred"
+			rest := strings.TrimPrefix(trimmed, "Routes:")
+			for _, part := range strings.Split(rest, ",") {
+				pf := strings.Fields(strings.TrimSpace(part))
+				if len(pf) != 2 {
+					continue
+				}
+				n, err := strconv.ParseInt(pf[0], 10, 64)
+				if err != nil {
+					continue
+				}
+				switch pf[1] {
+				case "imported":
+					d.RoutesImported = n
+				case "exported":
+					d.RoutesExported = n
+				}
+			}
+		}
+	}
+	return d
+}
+
 func birdSessionStates(sessions []Session) []SessionState {
-	output := birdProtocols()
+	return birdSessionStatesFromOutput(birdProtocols(), sessions)
+}
+
+func birdSessionStatesFromOutput(output string, sessions []Session) []SessionState {
+	protocols := parseBirdProtocols(output)
 	states := make([]SessionState, 0, len(sessions))
 	for _, session := range sessions {
 		code := "SESSION_NOT_ESTABLISHED"
-		if strings.Contains(lineFor(output, session.Name), "Established") {
+		if isSessionEstablished(protocols, session.Name) {
 			code = "SESSION_ESTABLISHED"
 		}
 		states = append(states, SessionState{Name: session.Name, Code: code})
@@ -338,30 +509,48 @@ func birdSessionStates(sessions []Session) []SessionState {
 	return states
 }
 
+func renderBirdConfig(d *Desired) ([]byte, error) {
+	if err := sanity(d); err != nil {
+		return nil, err
+	}
+	normalized := *d
+	if len(d.Communities) > 0 {
+		normalized.Communities = make([]string, len(d.Communities))
+		for i, c := range d.Communities {
+			pair, err := normalizeCommunity(c)
+			if err != nil {
+				return nil, fail(codeConfigInvalid, "invalid standard community")
+			}
+			normalized.Communities[i] = pair
+		}
+	}
+	var buf bytes.Buffer
+	if err := birdTpl.Execute(&buf, &normalized); err != nil {
+		return nil, fail(codeTemplateError, "failed to render BIRD configuration template")
+	}
+	return buf.Bytes(), nil
+}
+
 // apply: render -> validate -> swap -> reload with timeout (auto-rollback) -> health check -> confirm
 func apply(d *Desired) error {
-	if err := sanity(d); err != nil {
+	rendered, err := renderBirdConfig(d)
+	if err != nil {
 		return err
-	}
-
-	var buf bytes.Buffer
-	if err := birdTpl.Execute(&buf, d); err != nil {
-		return fail(codeTemplateError, "%v", err)
 	}
 
 	newPath := birdConf + ".new"
 	bakPath := birdConf + ".bak"
 	defer os.Remove(newPath)
-	if err := os.WriteFile(newPath, buf.Bytes(), 0600); err != nil {
-		return fail(codeWriteFailed, "%v", err)
+	if err := os.WriteFile(newPath, rendered, 0600); err != nil {
+		return fail(codeWriteFailed, "could not write staged BIRD configuration")
 	}
 	if err := setBirdConfigPermissions(newPath); err != nil {
 		return fail(codeWriteFailed, "could not set BIRD configuration permissions")
 	}
 
-	// 1) validate syntax
-	if out, err := exec.Command("bird", "-p", "-c", newPath).CombinedOutput(); err != nil {
-		return fail(codeBirdSyntaxError, "%s", strings.TrimSpace(string(out)))
+	// 1) validate syntax (do not include raw bird output: it may echo secrets)
+	if _, err := runCommandWithTimeout(birdValidateTimeout, "bird", "-p", "-c", newPath); err != nil {
+		return fail(codeBirdSyntaxError, "BIRD syntax validation failed")
 	}
 
 	// 2) backup + swap
@@ -385,21 +574,22 @@ func apply(d *Desired) error {
 		return fail(codeWriteFailed, "could not clear stale BIRD backup")
 	}
 	if err := os.Rename(newPath, birdConf); err != nil {
-		return fail(codeWriteFailed, "%v", err)
+		return fail(codeWriteFailed, "could not replace BIRD configuration")
 	}
 
 	// 3) reload; BIRD reverts by itself if we don't confirm within 60s
-	if out, err := exec.Command("birdc", "configure", "timeout", "60").CombinedOutput(); err != nil {
+	if _, err := runCommandWithTimeout(birdControlTimeout, "birdc", "configure", "timeout", "60"); err != nil {
 		if restoreErr := restore(bakPath, hadOriginal); restoreErr != nil {
 			return fail(codeApplyFailed, "rollback failed after BIRD rejected the configuration")
 		}
-		return fail(codeBirdReloadFailed, "%s", strings.TrimSpace(string(out)))
+		return fail(codeBirdReloadFailed, "BIRD rejected the configuration reload")
 	}
 
 	// 4) health check: all sessions must reach Established
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	if err := waitEstablished(ctx, d); err != nil {
+		birdcUndo()
 		if restoreErr := restore(bakPath, hadOriginal); restoreErr != nil {
 			return fail(codeApplyFailed, "rollback failed after the session health check")
 		}
@@ -407,11 +597,12 @@ func apply(d *Desired) error {
 	}
 
 	// 5) confirm (cancels the automatic rollback)
-	if out, err := exec.Command("birdc", "configure", "confirm").CombinedOutput(); err != nil {
+	if _, err := runCommandWithTimeout(birdControlTimeout, "birdc", "configure", "confirm"); err != nil {
+		birdcUndo()
 		if restoreErr := restore(bakPath, hadOriginal); restoreErr != nil {
 			return fail(codeApplyFailed, "rollback failed after BIRD could not confirm the configuration")
 		}
-		return fail(codeBirdConfirmError, "%s", strings.TrimSpace(string(out)))
+		return fail(codeBirdConfirmError, "BIRD could not confirm the configuration")
 	}
 	_ = os.Remove(bakPath)
 	return nil
@@ -463,10 +654,10 @@ func setBirdConfigPermissions(path string) error {
 
 func waitEstablished(ctx context.Context, d *Desired) error {
 	for {
-		out := birdProtocols()
+		protocols := parseBirdProtocols(birdProtocols())
 		ok := true
 		for _, s := range d.Sessions {
-			if !strings.Contains(lineFor(out, s.Name), "Established") {
+			if !isSessionEstablished(protocols, s.Name) {
 				ok = false
 			}
 		}
@@ -479,15 +670,6 @@ func waitEstablished(ctx context.Context, d *Desired) error {
 		case <-time.After(3 * time.Second):
 		}
 	}
-}
-
-func lineFor(out, name string) string {
-	for _, l := range strings.Split(out, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(l), name+" ") {
-			return l
-		}
-	}
-	return ""
 }
 
 // sanity applies local guardrails: the agent does not blindly trust the panel.
