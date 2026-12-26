@@ -111,6 +111,9 @@
     "enroll_token_expiry": "O token de uso único expira em 15 minutos.",
     "enroll_https_warning": "Use uma URL HTTPS do painel em produção — o agente se comunica apenas via HTTPS de saída.",
     "enroll_outbound_note": "Nenhuma porta de entrada necessária — o agente se conecta a este painel via HTTPS.",
+    "enroll_waiting": "Aguardando a VPS se conectar...",
+    "enroll_connected": "Nó {hostname} conectado!",
+    "enroll_open_node": "Abrir nó",
     "delete_title": "Remover este nó?",
     "delete_body": "Isso exclui {hostname} junto com suas revisões BGP e autorizações de prefixo do painel.",
     "password_kept_hint": "Deixe em branco para manter a senha atual (ou digite uma nova)",
@@ -121,7 +124,14 @@
     "session_type_ibgp": "iBGP",
     "source_address_label": "Endereço de origem / source address (opcional)",
     "next_hop_self_label": "Next hop self (recomendado para iBGP)",
-    "rr_client_label": "Route Reflector client (rr client)"
+    "rr_client_label": "Route Reflector client (rr client)",
+    "node_details_heading": "Identificação e localização do nó",
+    "hostname_label": "Nome de exibição (hostname)",
+    "hostname_placeholder": "ex.: edge-gru-01",
+    "save_node_button": "Salvar nó",
+    "node_details_saved": "Nome e localização do nó atualizados.",
+    "dual_stack_prefixes_hint": "Aceita CIDRs públicos IPv4 e IPv6 (um por linha ou separados por vírgula). Deixe em branco para retirar todos os anúncios.",
+    "router_id_v4_hint": "Sempre um endereço IPv4 (exigido pelo BGP / BIRD 2 mesmo em sessões apenas IPv6)."
   },
   "prefixes": {
     "title": "Prefixos",
@@ -393,7 +403,9 @@
     "no_prefixes": "Nenhum prefixo configurado",
     "no_upstreams": "Nenhum peer upstream",
     "anycast_badge": "Anycast",
-    "communities_label": "Communities anexadas"
+    "communities_label": "Communities anexadas",
+    "family_v4": "v4",
+    "family_v6": "v6"
   },
   "communities": {
     "label": "Communities BGP",

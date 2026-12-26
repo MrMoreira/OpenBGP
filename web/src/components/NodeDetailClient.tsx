@@ -65,7 +65,8 @@ export default function NodeDetailClient({
   const tabsRef = useRef<HTMLDivElement>(null);
   const [indicator, setIndicator] = useState({ x: 0, w: 0 });
 
-  // Location editor state.
+  // Node identity (display hostname + location) editor state.
+  const [hostname, setHostname] = useState(node.hostname);
   const [location, setLocation] = useState(node.location);
   const [savingLoc, setSavingLoc] = useState(false);
 
@@ -121,6 +122,7 @@ export default function NodeDetailClient({
   const [cloneRouterId, setCloneRouterId] = useState("");
   const [cloning, setCloning] = useState(false);
 
+  useEffect(() => setHostname(node.hostname), [node.hostname]);
   useEffect(() => setLocation(node.location), [node.location]);
 
   // Measures the active tab button to slide the accent underline smoothly via transform.
@@ -132,16 +134,21 @@ export default function NodeDetailClient({
     setIndicator({ x: activeEl.offsetLeft, w: activeEl.offsetWidth });
   }, [tab]);
 
-  async function saveLocation(event: React.FormEvent) {
+  async function saveNodeDetails(event: React.FormEvent) {
     event.preventDefault();
+    const cleanedHostname = hostname.trim();
+    if (!cleanedHostname) return;
     setSavingLoc(true);
-    const res = await call(`/api/v1/admin/nodes/${node.id}`, "PATCH", { location });
+    const res = await call(`/api/v1/admin/nodes/${node.id}`, "PATCH", {
+      hostname: cleanedHostname,
+      location,
+    });
     setSavingLoc(false);
     if (!res.ok) {
-      toast.error(res.message ?? "Error");
+      toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
       return;
     }
-    toast.ok(tDash("location_saved"));
+    toast.ok(t("node_details_saved"));
     router.refresh();
   }
 
@@ -287,7 +294,7 @@ export default function NodeDetailClient({
     setCloneKeepRouterId(false);
     setCloneRouterId("");
     setLoadingTargets(true);
-    const res = await call("/api/v1/nodes", "GET");
+    const res = await call("/api/v1/admin/nodes", "GET");
     setLoadingTargets(false);
     if (!res.ok) {
       toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
@@ -350,12 +357,18 @@ export default function NodeDetailClient({
         const subtitleParts: string[] = [];
         if (s.neighbor_asn) subtitleParts.push(`AS${s.neighbor_asn}`);
         if (s.neighbor_ip) subtitleParts.push(s.neighbor_ip);
+        const family: "v4" | "v6" | undefined = s.neighbor_ip.includes(":")
+          ? "v6"
+          : s.neighbor_ip
+            ? "v4"
+            : undefined;
         return {
           key: `${node.id}:${s.name}`,
           name: s.name,
           subtitle: subtitleParts.join(" · ") || undefined,
           nodeId: node.id,
           state,
+          family,
         };
       })
     : node.sessions.map((s) => ({
@@ -504,20 +517,37 @@ export default function NodeDetailClient({
 
           <section className="card">
             <div className="card-head">
-              <h2>{tDash("location_label")}</h2>
+              <h2>{t("node_details_heading")}</h2>
             </div>
-            <form onSubmit={saveLocation} className="row">
-              <input
-                className="input"
-                style={{ maxWidth: 300 }}
-                placeholder={tDash("location_placeholder")}
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-              />
-              <button type="submit" className="btn btn-secondary" disabled={savingLoc}>
-                {savingLoc && <span className="spinner" aria-hidden="true" />}
-                {tDash("save_location_button")}
-              </button>
+            <form onSubmit={saveNodeDetails} className="stack" style={{ gap: 12 }}>
+              <div className="form-grid">
+                <label className="field">
+                  <span>{t("hostname_label")}</span>
+                  <input
+                    className="input input-mono"
+                    required
+                    maxLength={253}
+                    placeholder={t("hostname_placeholder")}
+                    value={hostname}
+                    onChange={(e) => setHostname(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>{tDash("location_label")}</span>
+                  <input
+                    className="input"
+                    placeholder={tDash("location_placeholder")}
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="row" style={{ justifyContent: "flex-end" }}>
+                <button type="submit" className="btn btn-secondary" disabled={savingLoc}>
+                  {savingLoc && <span className="spinner" aria-hidden="true" />}
+                  {t("save_node_button")}
+                </button>
+              </div>
             </form>
           </section>
         </div>
@@ -551,6 +581,7 @@ export default function NodeDetailClient({
                 value={routerId}
                 onChange={(e) => setRouterId(e.target.value)}
               />
+              <span className="hint">{t("router_id_v4_hint")}</span>
             </label>
           </div>
 
@@ -559,11 +590,11 @@ export default function NodeDetailClient({
               <span>{tDash("prefixes_list_label")}</span>
               <textarea
                 className="textarea"
-                placeholder="198.51.100.0/24"
+                placeholder={"198.51.100.0/24\n2001:470:1::/48"}
                 value={prefixesText}
                 onChange={(e) => setPrefixesText(e.target.value)}
               />
-              <span className="hint">{tDash("prefix_optional_hint")}</span>
+              <span className="hint">{t("dual_stack_prefixes_hint")}</span>
             </label>
             <CommunityBuilder value={communitiesText} onChange={setCommunitiesText} />
           </div>

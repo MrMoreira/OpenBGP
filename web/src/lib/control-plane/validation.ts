@@ -16,11 +16,20 @@ export type DesiredInput = {
   }>;
 };
 
-const deniedRanges = [
+const deniedIpv4Ranges = [
   ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
   ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
   ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
   ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const;
+
+const deniedIpv6Ranges = [
+  ["::", 128],
+  ["::1", 128],
+  ["fc00::", 7],
+  ["fe80::", 10],
+  ["ff00::", 8],
+  ["2001:db8::", 32],
 ] as const;
 
 function parseIpv4(value: string): number | null {
@@ -36,20 +45,125 @@ function parseIpv4(value: string): number | null {
   return address;
 }
 
-function networkRange(address: number, length: number): [number, number] {
+// Parses a strict IPv6 address (with optional :: compression) into a 128-bit BigInt.
+function parseIpv6(value: string): bigint | null {
+  if (!value || !value.includes(":") || value.length > 39) return null;
+  if (!/^[0-9a-fA-F:]+$/.test(value)) return null;
+
+  const halves = value.split("::");
+  if (halves.length > 2) return null;
+
+  const parseGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const groups: number[] = [];
+    for (const token of tokens) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(token)) return null;
+      groups.push(Number.parseInt(token, 16));
+    }
+    return groups;
+  };
+
+  let groups: number[];
+  if (halves.length === 2) {
+    const left = parseGroups(halves[0]);
+    const right = parseGroups(halves[1]);
+    if (!left || !right) return null;
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+  } else {
+    const all = parseGroups(halves[0]);
+    if (!all || all.length !== 8) return null;
+    groups = all;
+  }
+
+  let address = 0n;
+  for (const group of groups) {
+    address = (address << 16n) | BigInt(group);
+  }
+  return address;
+}
+
+// Formats a 128-bit BigInt into canonical lowercase RFC 5952 compressed IPv6 text.
+function formatIpv6(value: bigint): string {
+  const groups: number[] = [];
+  for (let i = 7; i >= 0; i -= 1) {
+    groups.push(Number((value >> BigInt(i * 16)) & 0xffffn));
+  }
+  // Find longest run of zeroes (length >= 2).
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] === 0) {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen < 2) {
+    return groups.map((g) => g.toString(16)).join(":");
+  }
+  const left = groups.slice(0, bestStart).map((g) => g.toString(16)).join(":");
+  const right = groups.slice(bestStart + bestLen).map((g) => g.toString(16)).join(":");
+  return `${left}::${right}`;
+}
+
+function networkRangeIpv4(address: number, length: number): [number, number] {
   const mask = length === 0 ? 0 : (0xffffffff << (32 - length)) >>> 0;
   const start = (address & mask) >>> 0;
   const size = 2 ** (32 - length);
   return [start, start + size - 1];
 }
 
-function isDeniedPrefix(address: number, length: number): boolean {
-  const [start, end] = networkRange(address, length);
-  return deniedRanges.some(([range, bits]) => {
+function networkRangeIpv6(address: bigint, length: number): [bigint, bigint] {
+  const allOnes = (1n << 128n) - 1n;
+  const mask = length === 0 ? 0n : (allOnes << BigInt(128 - length)) & allOnes;
+  const start = address & mask;
+  const end = start | (~mask & allOnes);
+  return [start, end];
+}
+
+function isDeniedIpv4Prefix(address: number, length: number): boolean {
+  const [start, end] = networkRangeIpv4(address, length);
+  return deniedIpv4Ranges.some(([range, bits]) => {
     const base = parseIpv4(range)!;
-    const [rangeStart, rangeEnd] = networkRange(base, bits);
+    const [rangeStart, rangeEnd] = networkRangeIpv4(base, bits);
     return start <= rangeEnd && rangeStart <= end;
   });
+}
+
+function isDeniedIpv6Prefix(address: bigint, length: number): boolean {
+  const [start, end] = networkRangeIpv6(address, length);
+  return deniedIpv6Ranges.some(([range, bits]) => {
+    const base = parseIpv6(range)!;
+    const [rangeStart, rangeEnd] = networkRangeIpv6(base, bits);
+    return start <= rangeEnd && rangeStart <= end;
+  });
+}
+
+function isValidUnicastPeerIp(value: string): "v4" | "v6" | null {
+  const v4 = parseIpv4(value);
+  if (v4 !== null) {
+    if (v4 === 0 || v4 >= 0xe0000000) return null;
+    return "v4";
+  }
+  const v6 = parseIpv6(value);
+  if (v6 !== null) {
+    // Reject unspecified (::), loopback (::1), and multicast (ff00::/8).
+    if (v6 === 0n || v6 === 1n) return null;
+    if ((v6 >> 120n) === 0xffn) return null;
+    return "v6";
+  }
+  return null;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -67,14 +181,30 @@ function parsePrefixes(value: unknown, allowEmpty = false): string[] | null {
   for (const item of value) {
     if (typeof item !== "string") return null;
     const [addressText, lengthText, ...extra] = item.split("/");
-    if (extra.length || !/^(0|[1-9]|[12][0-9]|3[0-2])$/.test(lengthText ?? "")) return null;
-    const address = parseIpv4(addressText);
-    if (address === null) return null;
-    const length = Number(lengthText);
-    const [start] = networkRange(address, length);
-    if (address !== start || isDeniedPrefix(address, length) || prefixSet.has(item)) return null;
-    prefixes.push(item);
-    prefixSet.add(item);
+    if (extra.length || !lengthText) return null;
+
+    if (addressText.includes(":")) {
+      if (!/^(0|[1-9][0-9]{0,2})$/.test(lengthText)) return null;
+      const length = Number(lengthText);
+      if (length > 128) return null;
+      const address = parseIpv6(addressText);
+      if (address === null) return null;
+      const [start] = networkRangeIpv6(address, length);
+      if (address !== start || isDeniedIpv6Prefix(address, length)) return null;
+      const canonical = `${formatIpv6(address)}/${length}`;
+      if (prefixSet.has(canonical)) return null;
+      prefixes.push(canonical);
+      prefixSet.add(canonical);
+    } else {
+      if (!/^(0|[1-9]|[12][0-9]|3[0-2])$/.test(lengthText)) return null;
+      const address = parseIpv4(addressText);
+      if (address === null) return null;
+      const length = Number(lengthText);
+      const [start] = networkRangeIpv4(address, length);
+      if (address !== start || isDeniedIpv4Prefix(address, length) || prefixSet.has(item)) return null;
+      prefixes.push(item);
+      prefixSet.add(item);
+    }
   }
   return prefixes;
 }
@@ -146,28 +276,34 @@ export function parseDesired(value: unknown): DesiredInput | null {
     const nextHopSelf = valueSession.next_hop_self ?? false;
     const rrClient = valueSession.rr_client ?? false;
 
-    const neighborNumber = typeof neighbor === "string" ? parseIpv4(neighbor) : null;
+    const neighborFamily = typeof neighbor === "string" ? isValidUnicastPeerIp(neighbor) : null;
     if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(name) || names.has(name)) return null;
-    if (neighborNumber === null || neighborNumber === 0 || neighborNumber >= 0xe0000000) return null;
+    if (!neighborFamily) return null;
     if (!Number.isInteger(neighborAsn) || Number(neighborAsn) < 1 || Number(neighborAsn) > 4294967295) return null;
     if (!Number.isInteger(multihop) || Number(multihop) < 0 || Number(multihop) > 255) return null;
     if (typeof password !== "string" || password.length > 80 || /[^\x20-\x7e]|["\\]/.test(password)) return null;
     if (typeof sourceAddress !== "string") return null;
+    let canonicalSource = "";
     if (sourceAddress !== "") {
-      const sourceNum = parseIpv4(sourceAddress);
-      if (sourceNum === null || sourceNum === 0 || sourceNum >= 0xe0000000) return null;
+      const sourceFamily = isValidUnicastPeerIp(sourceAddress);
+      if (!sourceFamily || sourceFamily !== neighborFamily) return null;
+      canonicalSource =
+        sourceFamily === "v6" ? formatIpv6(parseIpv6(sourceAddress)!) : sourceAddress;
     }
     if (typeof nextHopSelf !== "boolean" || typeof rrClient !== "boolean") return null;
     // Route Reflector client ("rr client") is only valid on iBGP sessions (neighbor_asn == local asn).
     if (rrClient && Number(neighborAsn) !== localAsn) return null;
 
+    const canonicalNeighbor =
+      neighborFamily === "v6" ? formatIpv6(parseIpv6(neighbor as string)!) : (neighbor as string);
+
     sessions.push({
       name,
-      neighbor_ip: neighbor as string,
+      neighbor_ip: canonicalNeighbor,
       neighbor_asn: Number(neighborAsn),
       multihop: Number(multihop),
       password,
-      ...(sourceAddress ? { source_address: sourceAddress } : {}),
+      ...(canonicalSource ? { source_address: canonicalSource } : {}),
       ...(nextHopSelf ? { next_hop_self: true } : {}),
       ...(rrClient ? { rr_client: true } : {}),
     });

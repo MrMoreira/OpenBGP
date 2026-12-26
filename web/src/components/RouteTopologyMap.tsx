@@ -5,9 +5,12 @@ import { useTranslations } from "next-intl";
 import { isOnline } from "@/lib/format";
 import type { NodeItem } from "@/lib/panel-types";
 
+export type IpFamily = "v4" | "v6";
+
 export type TopologyPrefix = {
   prefix: string;
   nodeIds: string[];
+  family?: IpFamily;
 };
 
 export type TopologyPeer = {
@@ -16,6 +19,9 @@ export type TopologyPeer = {
   subtitle?: string;
   nodeId: string;
   state: "established" | "down" | "pending";
+  family?: IpFamily;
+  /** Optional relative traffic share (0..1) to scale stroke width and flow speed. */
+  trafficShare?: number;
 };
 
 type Props = {
@@ -31,20 +37,27 @@ type Props = {
 
 type Positioned = { x: number; y: number; h: number };
 
-const SVG_W = 900;
-const COL_W = 212;
-const PREFIX_X = 20;
-const NODE_X = 344;
-const PEER_X = 668;
+const SVG_W = 920;
+const COL_W = 228;
+const PREFIX_X = 16;
+const NODE_X = 346;
+const PEER_X = 676;
 const TOP_PAD = 42;
 const BOTTOM_PAD = 24;
 const ITEM_GAP = 14;
-const PREFIX_H = 42;
-const NODE_H = 62;
-const PEER_H = 50;
+const PREFIX_H = 44;
+const NODE_H = 64;
+const PEER_H = 52;
 
 function trunc(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function detectFamily(value: string | undefined): IpFamily | undefined {
+  if (!value) return undefined;
+  if (value.includes(":")) return "v6";
+  if (/\d+\.\d+\.\d+\.\d+/.test(value)) return "v4";
+  return undefined;
 }
 
 function layoutColumn(count: number, itemH: number, totalH: number): Positioned[] {
@@ -70,7 +83,8 @@ function stateColor(state: "established" | "down" | "pending"): string {
 }
 
 // Sleek SVG topology diagram showing Announced Prefixes -> VPS Nodes (location + ASN) -> Upstream Gateways.
-// Automatically adapts to dark/light CSS variables and supports both global and per-node views.
+// Features subtle GPU-friendly animated flow along active Established paths (respecting prefers-reduced-motion)
+// and clean IPv4/IPv6 family badges. Automatically adapts to dark/light CSS variables.
 export default function RouteTopologyMap({
   nodes,
   prefixes = [],
@@ -97,6 +111,14 @@ export default function RouteTopologyMap({
         state: s.code === "SESSION_ESTABLISHED" ? "established" : "down",
       }))
     );
+
+  // Track which nodes have at least one established upstream session for prefix flow animation.
+  const nodeHasEstablished = new Set<string>();
+  for (const peer of derivedPeers) {
+    if (peer.state === "established") {
+      nodeHasEstablished.add(peer.nodeId);
+    }
+  }
 
   // Count how many nodes share each ASN to highlight Anycast groups.
   const asnCounts = new Map<number, number>();
@@ -156,7 +178,7 @@ export default function RouteTopologyMap({
       <div style={{ width: "100%", overflowX: "auto", paddingBottom: 2 }}>
         <svg
           viewBox={`0 0 ${SVG_W} ${svgH}`}
-          style={{ width: "100%", minWidth: 640, display: "block" }}
+          style={{ width: "100%", minWidth: 660, display: "block" }}
           role="img"
           aria-label={title ?? t("title")}
         >
@@ -201,15 +223,27 @@ export default function RouteTopologyMap({
             return item.nodeIds.map((nodeId) => {
               const y2 = nodeCenterY.get(nodeId);
               if (y2 === undefined) return null;
+              const d = curvePath(PREFIX_X + COL_W, y1, NODE_X, y2);
+              const active = nodeHasEstablished.has(nodeId);
               return (
-                <path
-                  key={`p-${item.prefix}-${nodeId}`}
-                  d={curvePath(PREFIX_X + COL_W, y1, NODE_X, y2)}
-                  fill="none"
-                  stroke="var(--accent)"
-                  strokeWidth={2}
-                  strokeOpacity={0.72}
-                />
+                <g key={`p-${item.prefix}-${nodeId}`}>
+                  <path
+                    d={d}
+                    className="topo-wire-base"
+                    stroke="var(--accent)"
+                    strokeWidth={1.8}
+                    strokeOpacity={active ? 0.38 : 0.25}
+                  />
+                  {active && (
+                    <path
+                      d={d}
+                      className="topo-prefix-wire"
+                      stroke="var(--accent)"
+                      strokeWidth={2}
+                      strokeOpacity={0.9}
+                    />
+                  )}
+                </g>
               );
             });
           })}
@@ -219,17 +253,33 @@ export default function RouteTopologyMap({
             const y1 = nodeCenterY.get(peer.nodeId);
             if (y1 === undefined) return null;
             const y2 = peerPos[sIdx].y + PEER_H / 2;
+            const d = curvePath(NODE_X + COL_W, y1, PEER_X, y2);
             const stroke = stateColor(peer.state);
+            const share = Math.min(1, Math.max(0, peer.trafficShare ?? 0.35));
+            const baseWidth = peer.state === "established" ? 1.8 + share * 1.2 : 1.8;
+            const flowSpeed = `${(2.2 - share * 1.0).toFixed(2)}s`;
+
             return (
-              <path
-                key={`s-${peer.key}`}
-                d={curvePath(NODE_X + COL_W, y1, PEER_X, y2)}
-                fill="none"
-                stroke={stroke}
-                strokeWidth={2.2}
-                strokeOpacity={0.85}
-                strokeDasharray={peer.state === "established" ? undefined : "5 5"}
-              />
+              <g key={`s-${peer.key}`}>
+                <path
+                  d={d}
+                  className="topo-wire-base"
+                  stroke={stroke}
+                  strokeWidth={baseWidth}
+                  strokeOpacity={peer.state === "established" ? 0.34 : 0.65}
+                  strokeDasharray={peer.state === "established" ? undefined : "5 5"}
+                />
+                {peer.state === "established" && (
+                  <path
+                    d={d}
+                    className="topo-flow-wire"
+                    stroke={stroke}
+                    strokeWidth={baseWidth}
+                    strokeOpacity={0.95}
+                    style={{ ["--flow-speed" as string]: flowSpeed }}
+                  />
+                )}
+              </g>
             );
           })}
 
@@ -259,8 +309,9 @@ export default function RouteTopologyMap({
           ) : (
             prefixes.map((item, idx) => {
               const pos = prefixPos[idx];
+              const fam = item.family ?? detectFamily(item.prefix);
               return (
-                <g key={item.prefix}>
+                <g key={item.prefix} className="topo-interactive">
                   <rect
                     x={PREFIX_X}
                     y={pos.y}
@@ -269,20 +320,44 @@ export default function RouteTopologyMap({
                     rx={10}
                     fill="var(--surface-2)"
                     stroke="var(--accent)"
-                    strokeOpacity={0.55}
+                    strokeOpacity={0.5}
                     strokeWidth={1.2}
+                    className="topo-card-rect"
                   />
-                  <circle cx={PREFIX_X + 16} cy={pos.y + PREFIX_H / 2} r={4} fill="var(--accent)" />
+                  <circle cx={PREFIX_X + 15} cy={pos.y + PREFIX_H / 2} r={3.5} fill="var(--accent)" />
                   <text
-                    x={PREFIX_X + 28}
+                    x={PREFIX_X + 26}
                     y={pos.y + PREFIX_H / 2 + 4}
-                    fontSize={12.5}
+                    fontSize={12}
                     fontWeight={600}
                     fill="var(--text)"
                     style={{ fontFamily: "var(--mono)" }}
                   >
-                    {trunc(item.prefix, 20)}
+                    {trunc(item.prefix, fam ? 18 : 22)}
                   </text>
+                  {fam && (
+                    <g>
+                      <rect
+                        x={PREFIX_X + COL_W - 34}
+                        y={pos.y + PREFIX_H / 2 - 9}
+                        width={24}
+                        height={18}
+                        rx={5}
+                        fill="var(--accent-soft)"
+                      />
+                      <text
+                        x={PREFIX_X + COL_W - 22}
+                        y={pos.y + PREFIX_H / 2 + 4}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight={700}
+                        fill="var(--accent)"
+                        style={{ fontFamily: "var(--mono)" }}
+                      >
+                        {fam === "v6" ? t("family_v6") : t("family_v4")}
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })
@@ -308,6 +383,7 @@ export default function RouteTopologyMap({
               <g
                 key={node.id}
                 role={interactive ? "link" : undefined}
+                className={interactive ? "topo-interactive" : undefined}
                 style={interactive ? { cursor: "pointer" } : undefined}
                 onClick={interactive ? () => router.push(`/nodes/${node.id}`) : undefined}
               >
@@ -320,30 +396,31 @@ export default function RouteTopologyMap({
                   fill="var(--surface-2)"
                   stroke={border}
                   strokeWidth={1.3}
+                  className="topo-card-rect"
                 />
                 <circle
                   cx={NODE_X + 16}
-                  cy={pos.y + 23}
+                  cy={pos.y + 24}
                   r={4.5}
                   fill={online ? "var(--ok)" : "var(--text-3)"}
                 />
                 <text
                   x={NODE_X + 28}
-                  y={pos.y + 27}
+                  y={pos.y + 28}
                   fontSize={13}
                   fontWeight={600}
                   fill="var(--text)"
                 >
-                  {trunc(node.hostname, 21)}
+                  {trunc(node.hostname, 22)}
                 </text>
                 <text
                   x={NODE_X + 16}
-                  y={pos.y + 46}
+                  y={pos.y + 47}
                   fontSize={11.5}
                   fill="var(--text-2)"
                   style={{ fontFamily: "var(--mono)" }}
                 >
-                  {trunc(metaParts.join(" · "), 26)}
+                  {trunc(metaParts.join(" · "), 28)}
                 </text>
               </g>
             );
@@ -376,8 +453,9 @@ export default function RouteTopologyMap({
             derivedPeers.map((peer, idx) => {
               const pos = peerPos[idx];
               const color = stateColor(peer.state);
+              const fam = peer.family ?? detectFamily(peer.subtitle);
               return (
-                <g key={peer.key}>
+                <g key={peer.key} className="topo-interactive">
                   <rect
                     x={PEER_X}
                     y={pos.y}
@@ -386,30 +464,59 @@ export default function RouteTopologyMap({
                     rx={10}
                     fill="var(--surface-2)"
                     stroke={color}
-                    strokeOpacity={0.6}
+                    strokeOpacity={0.55}
                     strokeWidth={1.2}
+                    className="topo-card-rect"
                   />
-                  <circle cx={PEER_X + 16} cy={pos.y + (peer.subtitle ? 19 : 25)} r={4} fill={color} />
+                  <circle
+                    cx={PEER_X + 15}
+                    cy={pos.y + (peer.subtitle ? 20 : 26)}
+                    r={4}
+                    fill={color}
+                  />
                   <text
-                    x={PEER_X + 28}
-                    y={pos.y + (peer.subtitle ? 23 : 29)}
+                    x={PEER_X + 26}
+                    y={pos.y + (peer.subtitle ? 24 : 30)}
                     fontSize={12.5}
                     fontWeight={600}
                     fill="var(--text)"
                     style={{ fontFamily: "var(--mono)" }}
                   >
-                    {trunc(peer.name, 20)}
+                    {trunc(peer.name, fam ? 17 : 21)}
                   </text>
                   {peer.subtitle && (
                     <text
-                      x={PEER_X + 28}
-                      y={pos.y + 39}
+                      x={PEER_X + 26}
+                      y={pos.y + 40}
                       fontSize={11}
                       fill="var(--text-2)"
                       style={{ fontFamily: "var(--mono)" }}
                     >
-                      {trunc(peer.subtitle, 22)}
+                      {trunc(peer.subtitle, 24)}
                     </text>
+                  )}
+                  {fam && (
+                    <g>
+                      <rect
+                        x={PEER_X + COL_W - 34}
+                        y={pos.y + 11}
+                        width={24}
+                        height={18}
+                        rx={5}
+                        fill={peer.state === "established" ? "var(--ok-soft)" : "var(--surface-3)"}
+                      />
+                      <text
+                        x={PEER_X + COL_W - 22}
+                        y={pos.y + 24}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight={700}
+                        fill={peer.state === "established" ? "var(--ok)" : "var(--text-2)"}
+                        style={{ fontFamily: "var(--mono)" }}
+                      >
+                        {fam === "v6" ? t("family_v6") : t("family_v4")}
+                      </text>
+                    </g>
                   )}
                 </g>
               );

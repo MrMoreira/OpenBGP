@@ -175,3 +175,79 @@ func TestValidateDesiredCommunitiesColonAndWellKnown(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDesiredDualStackIPv6(t *testing.T) {
+	d := &Desired{
+		Revision:    2,
+		ASN:         64512,
+		RouterID:    "198.51.100.10",
+		Prefixes:    []string{"8.8.8.0/24", "2606:4700::/48"},
+		Communities: []string{"65535:65281"},
+		Sessions: []Session{
+			{
+				Name:          "upstream_v4",
+				NeighborIP:    "192.0.2.1",
+				NeighborASN:   64513,
+				SourceAddress: "198.51.100.10",
+			},
+			{
+				Name:          "upstream_v6",
+				NeighborIP:    "2001:db8::1",
+				NeighborASN:   64513,
+				SourceAddress: "2001:db8::10",
+			},
+		},
+	}
+	if err := validateDesired(d); err != nil {
+		t.Fatalf("expected dual-stack desired state to pass, got: %v", err)
+	}
+
+	// Reject IPv6 bogons and non-canonical host bits.
+	for _, bad := range []string{"::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8", "2001:db8::/32", "2606:4700::1/48"} {
+		t.Run("prefix_"+bad, func(t *testing.T) {
+			badState := validDesired()
+			badState.Prefixes = []string{bad}
+			if err := validateDesired(badState); err == nil {
+				t.Fatalf("expected IPv6 prefix %q to be rejected", bad)
+			}
+		})
+	}
+
+	// Reject duplicate canonical IPv6 prefixes.
+	dup := validDesired()
+	dup.Prefixes = []string{"2606:4700:0000::/48", "2606:4700::/48"}
+	if err := validateDesired(dup); err == nil {
+		t.Fatal("expected duplicate canonical IPv6 prefix to be rejected")
+	}
+
+	// Reject invalid IPv6 peers.
+	for _, badIP := range []string{"::", "::1", "ff02::1"} {
+		t.Run("peer_"+badIP, func(t *testing.T) {
+			badState := validDesired()
+			badState.Sessions[0].NeighborIP = badIP
+			if err := validateDesired(badState); err == nil {
+				t.Fatalf("expected IPv6 neighbor %q to be rejected", badIP)
+			}
+		})
+	}
+
+	// Reject source_address / neighbor_ip family mismatch.
+	mismatch := validDesired()
+	mismatch.Sessions[0].NeighborIP = "192.0.2.1"
+	mismatch.Sessions[0].SourceAddress = "2001:db8::10"
+	if err := validateDesired(mismatch); err == nil {
+		t.Fatal("expected v4 neighbor with v6 source_address to be rejected")
+	}
+	mismatch.Sessions[0].NeighborIP = "2001:db8::1"
+	mismatch.Sessions[0].SourceAddress = "198.51.100.10"
+	if err := validateDesired(mismatch); err == nil {
+		t.Fatal("expected v6 neighbor with v4 source_address to be rejected")
+	}
+
+	// Router ID must remain strict IPv4.
+	rid := validDesired()
+	rid.RouterID = "2001:db8::10"
+	if err := validateDesired(rid); err == nil {
+		t.Fatal("expected IPv6 router_id to be rejected")
+	}
+}

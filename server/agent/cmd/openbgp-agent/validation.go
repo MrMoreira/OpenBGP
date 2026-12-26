@@ -51,8 +51,14 @@ func isValidNodeID(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\")
 }
 
-func isValidPeerIPv4(addr netip.Addr) bool {
-	return addr.Is4() && !addr.IsUnspecified() && !addr.IsMulticast() && addr != limitedBroadcastV4
+func isValidPeerIP(addr netip.Addr) bool {
+	if addr.Is4() {
+		return !addr.IsUnspecified() && !addr.IsMulticast() && addr != limitedBroadcastV4
+	}
+	if addr.Is6() {
+		return !addr.IsUnspecified() && !addr.IsMulticast() && !addr.IsLoopback()
+	}
+	return false
 }
 
 // sanitizeHostname normalizes os.Hostname() to match the control plane's
@@ -101,9 +107,6 @@ func validateDesired(d *Desired) error {
 		if err != nil || prefix != prefix.Masked() {
 			return fail(codeConfigInvalid, "prefix is invalid or not in canonical form: %s", raw)
 		}
-		if !prefix.Addr().Is4() {
-			return fail(codeConfigInvalid, "IPv6 announcements are not supported by this agent version: %s", raw)
-		}
 		if !prefix.Addr().IsGlobalUnicast() {
 			return fail(codeConfigInvalid, "non-global prefix rejected: %s", raw)
 		}
@@ -112,10 +115,11 @@ func validateDesired(d *Desired) error {
 				return fail(codeConfigInvalid, "reserved prefix range rejected: %s", raw)
 			}
 		}
-		if _, exists := seenPrefixes[raw]; exists {
+		canonical := prefix.String()
+		if _, exists := seenPrefixes[canonical]; exists {
 			return fail(codeConfigInvalid, "duplicate prefix: %s", raw)
 		}
-		seenPrefixes[raw] = struct{}{}
+		seenPrefixes[canonical] = struct{}{}
 	}
 
 	seenSessions := make(map[string]struct{}, len(d.Sessions))
@@ -129,16 +133,19 @@ func validateDesired(d *Desired) error {
 		seenSessions[session.Name] = struct{}{}
 
 		neighbor, err := netip.ParseAddr(session.NeighborIP)
-		if err != nil || !isValidPeerIPv4(neighbor) {
-			return fail(codeConfigInvalid, "BGP neighbor must be a valid unicast IPv4 address for session %s", session.Name)
+		if err != nil || !isValidPeerIP(neighbor) {
+			return fail(codeConfigInvalid, "BGP neighbor must be a valid unicast IPv4 or IPv6 address for session %s", session.Name)
 		}
 		if session.NeighborASN == 0 || session.Multihop < 0 || session.Multihop > 255 {
 			return fail(codeConfigInvalid, "invalid ASN or multihop value for session %s", session.Name)
 		}
 		if session.SourceAddress != "" {
 			src, err := netip.ParseAddr(session.SourceAddress)
-			if err != nil || !isValidPeerIPv4(src) {
-				return fail(codeConfigInvalid, "source address must be a valid unicast IPv4 address for session %s", session.Name)
+			if err != nil || !isValidPeerIP(src) {
+				return fail(codeConfigInvalid, "source address must be a valid unicast IPv4 or IPv6 address for session %s", session.Name)
+			}
+			if src.Is4() != neighbor.Is4() {
+				return fail(codeConfigInvalid, "source address family must match neighbor address family for session %s", session.Name)
 			}
 		}
 		// Route Reflector client is only valid on iBGP sessions (neighbor ASN equals local ASN).

@@ -1602,3 +1602,60 @@ ul.steps {
     min-width: 100%;
   }
 }
+
+/* ---------- route topology map ---------- */
+@keyframes topo-dash {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+
+.topo-wire-base {
+  fill: none;
+  transition: stroke-opacity 180ms var(--ease-out), stroke-width 180ms var(--ease-out);
+}
+
+.topo-flow-wire {
+  fill: none;
+  stroke-dasharray: 6 10;
+  stroke-linecap: round;
+  animation: topo-dash var(--flow-speed, 1.8s) linear infinite;
+  pointer-events: none;
+}
+
+.topo-prefix-wire {
+  fill: none;
+  stroke-dasharray: 4 12;
+  stroke-linecap: round;
+  animation: topo-dash 2.4s linear infinite;
+  pointer-events: none;
+}
+
+.topo-card-rect {
+  transition: stroke 180ms var(--ease-out), stroke-opacity 180ms var(--ease-out);
+}
+
+.topo-interactive {
+  transition: transform 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .topo-interactive:hover .topo-card-rect {
+    stroke: var(--accent);
+    stroke-opacity: 0.9;
+  }
+  .topo-interactive:hover {
+    transform: translateY(-1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topo-flow-wire,
+  .topo-prefix-wire {
+    animation: none;
+    stroke-opacity: 0;
+  }
+  .topo-interactive:hover {
+    transform: none;
+  }
+}
