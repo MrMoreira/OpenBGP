@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "openbgp-web",
+  // Must match the Worker name in your Cloudflare account AND WORKER_SELF_REFERENCE.service below.
+  "name": "openbgp",
   "main": ".open-next/worker.js",
   // Set this to today's date
   "compatibility_date": "2026-12-11",
@@ -9,9 +10,18 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  // OpenNext self-reference binding: service MUST match "name" above to avoid Cloudflare error 10143.
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "openbgp"
+    }
+  ],
   "observability": { "enabled": true },
   "vars": {
-    "APP_URL": "https://panel.example.com",
+    // Optional: APP_URL is auto-detected from request headers (cf-visitor / x-forwarded-proto / host).
+    // Uncomment and set only if you want to pin a canonical custom domain.
+    // "APP_URL": "https://panel.example.com",
     "DATABASE_URL": "libsql://your-db.turso.io",
     "LONGPOLL_SECONDS": "0"
   }

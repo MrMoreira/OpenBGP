@@ -11,7 +11,7 @@ Self-hosting with a web UI and automatic deploys from Git. Uses the same Dockerf
    - **Dockerfile location:** `/deploy/docker/Dockerfile`
    - **Port:** `3000`
 4. **Environment variables** (see `web/.env.example`):
-   - `APP_URL` = the domain you assign (with `https://`)
+   - `APP_URL` = *(optional)* the domain you assign with `https://` — auto-detected from reverse-proxy headers when unset
    - `DATABASE_URL` = `file:/app/data/openbgp.db`
    - `LONGPOLL_SECONDS` = `25`
    - `CONTROL_PLANE_TOKEN` = output of `openssl rand -hex 32`

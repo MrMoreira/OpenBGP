@@ -16,7 +16,7 @@ panel.example.com {
 }
 ```
 
-Then set `APP_URL=https://panel.example.com` in `.env` and restart.
+Then optionally set `APP_URL=https://panel.example.com` in `.env` and restart (if omitted, the panel auto-detects the public origin from reverse-proxy `X-Forwarded-*` / `Host` headers).
 
 ## 💾 Backups
 

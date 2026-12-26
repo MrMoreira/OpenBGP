@@ -33,12 +33,33 @@ Edge hosting with a generous free tier. Workers have **no filesystem and no pers
    npx wrangler secret put CONTROL_PLANE_TOKEN
    npx wrangler secret put DATA_ENCRYPTION_KEY
    ```
-   Non-secret values (`APP_URL`, `DATABASE_URL`, `LONGPOLL_SECONDS`) go in the `vars` block of `wrangler.jsonc`.
+   Non-secret values (`DATABASE_URL`, `LONGPOLL_SECONDS`) go in the `vars` block of `wrangler.jsonc`. `APP_URL` is **optional** — the panel auto-detects its public origin from request headers (`x-forwarded-proto`/`x-forwarded-host`, `cf-visitor`, `host`) and provider env vars (`CF_PAGES_URL`). Set `APP_URL` only if you want to pin a canonical custom domain.
 6. Test in the Workers runtime, then deploy:
    ```bash
    npm run preview
    npm run deploy
    ```
+
+## Troubleshooting: Error `10143` (`WORKER_SELF_REFERENCE`)
+
+If deploying fails with:
+
+```text
+Service binding 'WORKER_SELF_REFERENCE' references Worker 'openbgp-web' which was not found. [code: 10143]
+```
+
+Cloudflare/OpenNext auto-generated the `WORKER_SELF_REFERENCE` service binding from `web/package.json` (`"name": "openbgp-web"`) while your Worker script is named `openbgp` (or another custom name).
+
+**Fix:** ensure `wrangler.jsonc` sets both `"name"` and `services[].service` to the **exact same Worker name** that exists in your Cloudflare account:
+
+```jsonc
+{
+  "name": "openbgp",
+  "services": [
+    { "binding": "WORKER_SELF_REFERENCE", "service": "openbgp" }
+  ]
+}
+```
 
 ## ⏱️ Polling and request count
 

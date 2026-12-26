@@ -13,7 +13,7 @@ Zero-ops hosting. Serverless has no persistent disk, so the database is a remote
 2. In Vercel: **Add New → Project** and import your OpenBGP repo.
 3. Set **Root Directory** to `web`. Framework preset: **Next.js** (auto-detected).
 4. Add **Environment Variables**:
-   - `APP_URL` = your Vercel/custom domain (with `https://`)
+   - `APP_URL` = *(optional)* your Vercel/custom domain with `https://` — auto-detected from forwarded headers / `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL` when unset
    - `DATABASE_URL` and `DATABASE_AUTH_TOKEN` from step 1
    - `LONGPOLL_SECONDS` = `0`
    - `CONTROL_PLANE_TOKEN` = a unique output from `openssl rand -hex 32`

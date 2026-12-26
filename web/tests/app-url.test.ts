@@ -104,6 +104,13 @@ test("resolveAppUrlFromHeaders honors priority order safely", () => {
       APP_URL: undefined,
       VERCEL_PROJECT_PRODUCTION_URL: undefined,
       VERCEL_URL: "open-bgp-preview.vercel.app",
+      CF_PAGES_URL: undefined,
+      NETLIFY: undefined,
+      URL: undefined,
+      DEPLOY_PRIME_URL: undefined,
+      RENDER_EXTERNAL_URL: undefined,
+      RAILWAY_PUBLIC_DOMAIN: undefined,
+      FLY_APP_NAME: undefined,
     },
     () => {
       assert.equal(
@@ -113,12 +120,142 @@ test("resolveAppUrlFromHeaders honors priority order safely", () => {
     }
   );
 
-  // 6. fallbackOrigin and final localhost default.
+  // 6. Cloudflare cf-visitor header and provider env vars.
   withEnv(
     {
       APP_URL: undefined,
       VERCEL_PROJECT_PRODUCTION_URL: undefined,
       VERCEL_URL: undefined,
+      CF_PAGES_URL: undefined,
+      NETLIFY: undefined,
+      URL: undefined,
+      DEPLOY_PRIME_URL: undefined,
+      RENDER_EXTERNAL_URL: undefined,
+      RAILWAY_PUBLIC_DOMAIN: undefined,
+      FLY_APP_NAME: undefined,
+    },
+    () => {
+      assert.equal(
+        resolveAppUrlFromHeaders(
+          makeHeaders({
+            "cf-visitor": '{"scheme":"https"}',
+            host: "openbgp.workers.dev",
+          })
+        ),
+        "https://openbgp.workers.dev"
+      );
+      assert.equal(
+        resolveAppUrlFromHeaders(
+          makeHeaders({
+            "cf-visitor": '{"scheme":"http"}',
+            host: "dev.openbgp.local:8787",
+          })
+        ),
+        "http://dev.openbgp.local:8787"
+      );
+    }
+  );
+
+  withEnv(
+    {
+      APP_URL: undefined,
+      VERCEL_PROJECT_PRODUCTION_URL: undefined,
+      VERCEL_URL: undefined,
+      CF_PAGES_URL: "https://openbgp.pages.dev",
+    },
+    () => {
+      assert.equal(
+        resolveAppUrlFromHeaders(makeHeaders({})),
+        "https://openbgp.pages.dev"
+      );
+    }
+  );
+
+  withEnv(
+    {
+      APP_URL: undefined,
+      VERCEL_PROJECT_PRODUCTION_URL: undefined,
+      VERCEL_URL: undefined,
+      CF_PAGES_URL: undefined,
+      NETLIFY: "true",
+      URL: "https://openbgp.netlify.app",
+      DEPLOY_PRIME_URL: "https://deploy-preview-1--openbgp.netlify.app",
+    },
+    () => {
+      assert.equal(
+        resolveAppUrlFromHeaders(makeHeaders({})),
+        "https://openbgp.netlify.app"
+      );
+    }
+  );
+
+  withEnv(
+    {
+      APP_URL: undefined,
+      VERCEL_PROJECT_PRODUCTION_URL: undefined,
+      VERCEL_URL: undefined,
+      CF_PAGES_URL: undefined,
+      NETLIFY: undefined,
+      RENDER_EXTERNAL_URL: "https://openbgp.onrender.com",
+    },
+    () => {
+      assert.equal(
+        resolveAppUrlFromHeaders(makeHeaders({})),
+        "https://openbgp.onrender.com"
+      );
+    }
+  );
+
+  withEnv(
+    {
+      APP_URL: undefined,
+      VERCEL_PROJECT_PRODUCTION_URL: undefined,
+      VERCEL_URL: undefined,
+      CF_PAGES_URL: undefined,
+      NETLIFY: undefined,
+      RENDER_EXTERNAL_URL: undefined,
+      RAILWAY_PUBLIC_DOMAIN: "openbgp-production.up.railway.app",
+    },
+    () => {
+      assert.equal(
+        resolveAppUrlFromHeaders(makeHeaders({})),
+        "https://openbgp-production.up.railway.app"
+      );
+    }
+  );
+
+  withEnv(
+    {
+      APP_URL: undefined,
+      VERCEL_PROJECT_PRODUCTION_URL: undefined,
+      VERCEL_URL: undefined,
+      CF_PAGES_URL: undefined,
+      NETLIFY: undefined,
+      RENDER_EXTERNAL_URL: undefined,
+      RAILWAY_PUBLIC_DOMAIN: undefined,
+      FLY_APP_NAME: "openbgp-panel",
+    },
+    () => {
+      assert.equal(
+        resolveAppUrlFromHeaders(makeHeaders({})),
+        "https://openbgp-panel.fly.dev"
+      );
+    }
+  );
+
+  // 7. fallbackOrigin and final localhost default.
+  withEnv(
+    {
+      APP_URL: undefined,
+      VERCEL_PROJECT_PRODUCTION_URL: undefined,
+      VERCEL_URL: undefined,
+      CF_PAGES_URL: undefined,
+      NETLIFY: undefined,
+      URL: undefined,
+      DEPLOY_PRIME_URL: undefined,
+      RENDER_EXTERNAL_URL: undefined,
+      RAILWAY_PUBLIC_DOMAIN: undefined,
+      FLY_APP_NAME: undefined,
     },
     () => {
       assert.equal(
