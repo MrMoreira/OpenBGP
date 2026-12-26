@@ -1,3 +1,4 @@
+import { resolveServerAppUrl } from "@/lib/app-url";
 import {
   countAttentionMonitors,
   countPendingRequests,
@@ -11,7 +12,8 @@ export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
   const user = await requireUser();
-  const [nodes, prefixes, pendingCount, monitorAttentionCount] = await Promise.all([
+  const [appUrl, nodes, prefixes, pendingCount, monitorAttentionCount] = await Promise.all([
+    resolveServerAppUrl(),
     listNodes(user),
     listAuthorizedPrefixes(user),
     user.role === "admin" ? countPendingRequests() : Promise.resolve(0),
@@ -20,7 +22,7 @@ export default async function OverviewPage() {
 
   return (
     <OverviewClient
-      appUrl={process.env.APP_URL ?? "http://localhost:3000"}
+      appUrl={appUrl}
       isAdmin={user.role === "admin"}
       nodes={nodes}
       authorizedPrefixCount={prefixes.length}

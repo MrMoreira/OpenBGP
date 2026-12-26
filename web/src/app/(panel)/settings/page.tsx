@@ -1,3 +1,4 @@
+import { resolveServerAppUrl } from "@/lib/app-url";
 import { requireUser } from "@/lib/panel-data";
 import { listMaskedAlertChannels } from "@/lib/monitoring/alerts";
 import { getMonitoringSettings } from "@/lib/monitoring/worker";
@@ -8,14 +9,15 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const user = await requireUser();
-  const [monitoringSettings, alertChannels] = await Promise.all([
+  const [appUrl, monitoringSettings, alertChannels] = await Promise.all([
+    resolveServerAppUrl(),
     getMonitoringSettings(),
     user.role === "admin" ? listMaskedAlertChannels() : Promise.resolve([]),
   ]);
 
   return (
     <SettingsClient
-      appUrl={process.env.APP_URL ?? "http://localhost:3000"}
+      appUrl={appUrl}
       user={user}
       monitoringSettings={monitoringSettings}
       alertChannels={alertChannels}

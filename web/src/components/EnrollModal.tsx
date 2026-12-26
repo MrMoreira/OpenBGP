@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   buildCloudInitYaml,
@@ -20,6 +20,11 @@ type Props = {
   appUrl: string;
 };
 
+function isLocalhostUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return !trimmed || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed);
+}
+
 // Enrollment dialog offering a shareable installer link, one-line install script,
 // ready cloud-init with token, and a reusable default cloud-init template.
 export default function EnrollModal({ open, onClose, appUrl }: Props) {
@@ -34,6 +39,19 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
   const [token, setToken] = useState<string | null>(null);
   const [location, setLocation] = useState("");
   const [busy, setBusy] = useState(false);
+  const [effectiveAppUrl, setEffectiveAppUrl] = useState(appUrl);
+
+  // Hydration-safe fallback: prefer window.location.origin when server appUrl is empty/localhost
+  // but the user is accessing the panel on a real domain.
+  useEffect(() => {
+    const trimmedProp = appUrl.trim();
+    const origin = window.location.origin;
+    if (isLocalhostUrl(trimmedProp) && !isLocalhostUrl(origin)) {
+      setEffectiveAppUrl(origin);
+    } else {
+      setEffectiveAppUrl(trimmedProp || origin);
+    }
+  }, [appUrl]);
 
   async function generate() {
     setBusy(true);
@@ -54,22 +72,22 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
   }
 
   const cleanLocation = location.trim();
-  const scriptUrl = buildInstallScriptUrl(appUrl);
+  const scriptUrl = buildInstallScriptUrl(effectiveAppUrl);
   const isInsecureHttp =
-    appUrl.trim().toLowerCase().startsWith("http://") &&
-    !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(appUrl.trim());
+    effectiveAppUrl.trim().toLowerCase().startsWith("http://") &&
+    !isLocalhostUrl(effectiveAppUrl);
   const installCmd = buildInstallCommand({
-    appUrl,
+    appUrl: effectiveAppUrl,
     token: token ?? undefined,
     location: cleanLocation || undefined,
   });
   const readyCloudInit = buildCloudInitYaml({
-    appUrl,
+    appUrl: effectiveAppUrl,
     token: token ?? undefined,
     location: cleanLocation || undefined,
   });
   const defaultCloudInit = buildCloudInitYaml({
-    appUrl,
+    appUrl: effectiveAppUrl,
     location: cleanLocation || undefined,
   });
 

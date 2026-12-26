@@ -21,6 +21,11 @@ type Props = {
   languageSwitcher: React.ReactNode;
 };
 
+function isLocalhostUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return !trimmed || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed);
+}
+
 // User & Admin preferences: theme, language, prefix monitoring, alert channels, optional traffic, and cloud-init.
 export default function SettingsClient({
   appUrl,
@@ -37,7 +42,19 @@ export default function SettingsClient({
   const toast = useToast();
 
   const [theme, setTheme] = useState<ThemeMode>("system");
+  const [effectiveAppUrl, setEffectiveAppUrl] = useState(appUrl);
   useEffect(() => setTheme(readThemeMode()), []);
+  // Hydration-safe fallback: prefer window.location.origin when server appUrl is empty/localhost
+  // but the user is accessing the panel on a real domain.
+  useEffect(() => {
+    const trimmedProp = appUrl.trim();
+    const origin = window.location.origin;
+    if (isLocalhostUrl(trimmedProp) && !isLocalhostUrl(origin)) {
+      setEffectiveAppUrl(origin);
+    } else {
+      setEffectiveAppUrl(trimmedProp || origin);
+    }
+  }, [appUrl]);
 
   // Admin monitoring settings form state.
   const [intervalSec, setIntervalSec] = useState(String(monitoringSettings.monitor_interval_seconds));
@@ -166,7 +183,7 @@ export default function SettingsClient({
     return tMon(`channel_type_${type}`);
   }
 
-  const defaultCloudInit = buildCloudInitYaml({ appUrl });
+  const defaultCloudInit = buildCloudInitYaml({ appUrl: effectiveAppUrl });
 
   return (
     <>
