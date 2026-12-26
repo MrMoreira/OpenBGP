@@ -6,38 +6,23 @@ Edge hosting with a generous free tier. Workers have **no filesystem and no pers
 
 ## Steps
 
+> ✅ `web/wrangler.jsonc`, `web/open-next.config.ts`, `@opennextjs/cloudflare`, and `wrangler` are already included in `web/`. You can run `npm run cf:build` and `npm run cf:deploy` directly after setting your secrets and variables.
+
 1. Create the database in Turso (same as the Vercel guide) and note `DATABASE_URL` and `DATABASE_AUTH_TOKEN`.
-2. Install the adapter in `web/`:
+2. Review `web/wrangler.jsonc` (update `compatibility_date` if desired; keep `"name"` and `WORKER_SELF_REFERENCE.service` identical — both default to `"openbgp"`).
+3. Add secrets in the Cloudflare dashboard or via Wrangler (never commit them to `wrangler.jsonc`):
    ```bash
-   npm i @opennextjs/cloudflare@latest
-   npm i -D wrangler@latest
-   ```
-3. Copy the templates from this folder into `web/`:
-   ```bash
-   cp deploy/cloudflare/wrangler.jsonc.example wrangler.jsonc
-   cp deploy/cloudflare/open-next.config.ts.example open-next.config.ts
-   ```
-   Set `compatibility_date` in `wrangler.jsonc` to today's date.
-4. Add scripts to `web/package.json`:
-   ```json
-   {
-     "scripts": {
-       "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-       "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
-     }
-   }
-   ```
-5. Add secrets (never put them in `wrangler.jsonc`):
-   ```bash
+   cd web
+   npx wrangler secret put DATABASE_URL
    npx wrangler secret put DATABASE_AUTH_TOKEN
    npx wrangler secret put CONTROL_PLANE_TOKEN
    npx wrangler secret put DATA_ENCRYPTION_KEY
    ```
-   Non-secret values (`DATABASE_URL`, `LONGPOLL_SECONDS`) go in the `vars` block of `wrangler.jsonc`. `APP_URL` is **optional** — the panel auto-detects its public origin from request headers (`x-forwarded-proto`/`x-forwarded-host`, `cf-visitor`, `host`) and provider env vars (`CF_PAGES_URL`). Set `APP_URL` only if you want to pin a canonical custom domain.
-6. Test in the Workers runtime, then deploy:
+   `LONGPOLL_SECONDS=0` is already set in `wrangler.jsonc`. `APP_URL` is **optional** — the panel auto-detects its public origin from request headers (`x-forwarded-proto`/`x-forwarded-host`, `cf-visitor`, `host`) and provider env vars (`CF_PAGES_URL`). Set `APP_URL` only if you want to pin a canonical custom domain.
+4. Build and deploy:
    ```bash
-   npm run preview
-   npm run deploy
+   npm run cf:build
+   npm run cf:deploy
    ```
 
 ## Troubleshooting: Error `10143` (`WORKER_SELF_REFERENCE`)

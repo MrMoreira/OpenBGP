@@ -10,19 +10,23 @@
     "prestart": "mkdir -p data",
     "start": "next start",
     "test": "node --import ./tests/register-alias.mjs --test tests/*.test.ts",
-    "lint": "tsc --noEmit && node scripts/check-languages.mjs && node scripts/generate-languages.mjs --check"
+    "lint": "tsc --noEmit && node scripts/check-languages.mjs && node scripts/generate-languages.mjs --check",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:deploy": "opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@libsql/client": "0.18.0",
-    "next": "16.5.1",
+    "next": "^16.5.3",
     "next-intl": "4.17.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.21.2",
     "@types/node": "26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "wrangler": "^4.177.0"
   }
 }
