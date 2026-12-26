@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // Must match the Worker name in your Cloudflare account AND WORKER_SELF_REFERENCE.service below.
+  "name": "openbgp",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  // OpenNext self-reference binding: service MUST match "name" above to avoid Cloudflare error 10143.
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "openbgp"
+    }
+  ],
+  "observability": { "enabled": true },
+  // Set DATABASE_URL, DATABASE_AUTH_TOKEN, CONTROL_PLANE_TOKEN, and DATA_ENCRYPTION_KEY in Cloudflare dashboard.
+  // APP_URL is optional (auto-detected from request headers).
+  "vars": {
+    "LONGPOLL_SECONDS": "0"
+  }
+}
