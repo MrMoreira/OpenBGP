@@ -31,7 +31,7 @@ export async function requireAdmin(): Promise<SessionUser> {
 }
 
 const NODE_COLUMNS = `id, owner_user_id, hostname, location, created_at, status, error_code,
-  desired_revision, applied_revision, last_seen_at, status_json`;
+  desired_revision, applied_revision, last_seen_at, status_json, agent_version`;
 
 function parseSessions(raw: unknown): SessionState[] {
   if (typeof raw !== "string") return [];
@@ -59,6 +59,7 @@ function mapNode(r: Row): NodeItem {
     applied_revision: Number(r.applied_revision ?? 0),
     created_at: String(r.created_at ?? ""),
     last_seen_at: r.last_seen_at ? String(r.last_seen_at) : null,
+    agent_version: r.agent_version ? String(r.agent_version) : "",
     sessions: parseSessions(r.status_json),
   };
 }

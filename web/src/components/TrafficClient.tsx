@@ -492,7 +492,7 @@ export default function TrafficClient({ initialData }: Props) {
       </p>
 
       {/* 5 KPI cards with sparklines */}
-      <section className="traffic-kpis">
+      <section className="traffic-kpis kpi-strip">
         <article className="card traffic-kpi rise" style={{ ["--i" as string]: 0 }}>
           <div className="traffic-kpi-top">
             <span>{t("kpi_prefixes")}</span>

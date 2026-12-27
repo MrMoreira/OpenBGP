@@ -2,8 +2,10 @@
 
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
+import { isAgentOutdated } from "@/lib/agent-version";
 import { groupNodesByLocation, needsAttention } from "@/lib/format";
 import type { NodeItem } from "@/lib/panel-types";
+import AgentUpdateModal from "./AgentUpdateModal";
 import EnrollModal from "./EnrollModal";
 import NodeCard from "./NodeCard";
 import { AutoRefresh, EmptyState } from "./ui/Bits";
@@ -19,9 +21,15 @@ export default function NodesClient({ appUrl, nodes }: Props) {
   const t = useTranslations("nodes");
   const tDash = useTranslations("dashboard");
   const [enrollOpen, setEnrollOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [locationFilter, setLocationFilter] = useState("__all__");
   const [onlyAttention, setOnlyAttention] = useState(false);
+
+  const outdatedNodes = useMemo(
+    () => nodes.filter((node) => isAgentOutdated(node.agent_version)),
+    [nodes]
+  );
 
   const allGroups = useMemo(() => groupNodesByLocation(nodes), [nodes]);
 
@@ -49,10 +57,22 @@ export default function NodesClient({ appUrl, nodes }: Props) {
           <h1>{t("title")}</h1>
           <p>{t("subtitle")}</p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => setEnrollOpen(true)}>
-          <Icon name="plus" size={16} />
-          {t("add_node")}
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          {outdatedNodes.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setUpdateOpen(true)}
+            >
+              <Icon name="refresh" size={15} />
+              {t("agent_update_button")}
+            </button>
+          )}
+          <button type="button" className="btn btn-primary" onClick={() => setEnrollOpen(true)}>
+            <Icon name="plus" size={16} />
+            {t("add_node")}
+          </button>
+        </div>
       </div>
 
       {nodes.length > 0 && (
@@ -128,15 +148,53 @@ export default function NodesClient({ appUrl, nodes }: Props) {
               <span className="num">{group.items.length}</span>
             </div>
             <div className="grid-cards">
-              {group.items.map((node, idx) => (
-                <NodeCard key={node.id} node={node} index={idx} />
-              ))}
+              {group.items.map((node, idx) => {
+                const versionText = node.agent_version?.trim()
+                  ? `v${node.agent_version.trim().replace(/^v/i, "")}`
+                  : t("agent_version_legacy");
+                const outdated = isAgentOutdated(node.agent_version);
+                return (
+                  <div key={node.id} className="stack" style={{ gap: 4 }}>
+                    <NodeCard node={node} index={idx} />
+                    <div
+                      className="row-between"
+                      style={{ padding: "0 4px", fontSize: 11.5, color: "var(--text-3)" }}
+                    >
+                      <span className="mono">{t("agent_version_label", { version: versionText })}</span>
+                      {outdated && (
+                        <button
+                          type="button"
+                          onClick={() => setUpdateOpen(true)}
+                          style={{
+                            background: "none",
+                            border: 0,
+                            padding: 0,
+                            color: "var(--text-2)",
+                            fontSize: 11.5,
+                            cursor: "pointer",
+                            textDecoration: "underline",
+                            textUnderlineOffset: 2,
+                          }}
+                        >
+                          {t("agent_update_chip")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
         ))
       )}
 
       <EnrollModal open={enrollOpen} onClose={() => setEnrollOpen(false)} appUrl={appUrl} />
+      <AgentUpdateModal
+        open={updateOpen}
+        onClose={() => setUpdateOpen(false)}
+        appUrl={appUrl}
+        outdatedNodes={outdatedNodes}
+      />
     </>
   );
 }

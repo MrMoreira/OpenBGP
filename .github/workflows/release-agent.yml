@@ -30,8 +30,13 @@ jobs:
         working-directory: server/agent
         run: |
           mkdir -p ../../dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../dist/openbgp-agent-linux-amd64 ./cmd/openbgp-agent
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../dist/openbgp-agent-linux-arm64 ./cmd/openbgp-agent
+          LDFLAGS="-s -w"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            LDFLAGS="-s -w -X main.agentVersion=${VERSION}"
+          fi
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o ../../dist/openbgp-agent-linux-amd64 ./cmd/openbgp-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o ../../dist/openbgp-agent-linux-arm64 ./cmd/openbgp-agent
           cd ../../dist
           sha256sum openbgp-agent-linux-amd64 openbgp-agent-linux-arm64 > SHA256SUMS
 

@@ -55,7 +55,8 @@ const schema = [
     status TEXT NOT NULL DEFAULT 'pending',
     error_code TEXT,
     status_json TEXT,
-    status_at TEXT
+    status_at TEXT,
+    agent_version TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS desired_states (
     node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
@@ -155,6 +156,7 @@ const migrations = [
   `ALTER TABLE enroll_tokens ADD COLUMN owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE`,
   `ALTER TABLE nodes ADD COLUMN owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE`,
   `ALTER TABLE nodes ADD COLUMN location TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE nodes ADD COLUMN agent_version TEXT NOT NULL DEFAULT ''`,
 ];
 
 // Initializes and returns the shared libSQL client with tables and default registration policy.

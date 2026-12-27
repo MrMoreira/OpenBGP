@@ -8,6 +8,7 @@ const agentErrorCodes = new Set([
   "CONFIG_INVALID", "TEMPLATE_ERROR", "WRITE_FAILED", "BIRD_SYNTAX_ERROR",
   "BIRD_RELOAD_FAILED", "SESSION_DOWN", "BIRD_CONFIRM_FAILED", "APPLY_FAILED",
 ]);
+const AGENT_VERSION_RE = /^[A-Za-z0-9._+-]{1,32}$/;
 
 export async function POST(request: Request, { params }: Context) {
   const { id } = await params;
@@ -20,7 +21,8 @@ export async function POST(request: Request, { params }: Context) {
   }
 
   const value = body.value as Record<string, unknown>;
-  if (Object.keys(value).some((key) => !["revision", "status", "code", "sessions"].includes(key)) ||
+  const allowedKeys = ["revision", "status", "code", "sessions", "agent_version"];
+  if (Object.keys(value).some((key) => !allowedKeys.includes(key)) ||
       !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 ||
       (value.status !== "applied" && value.status !== "failed") ||
       typeof value.code !== "string" ||
@@ -28,6 +30,15 @@ export async function POST(request: Request, { params }: Context) {
       (value.status === "failed" && !agentErrorCodes.has(value.code))) {
     return errorResponse("INVALID_REQUEST", 400);
   }
+
+  let agentVersion: string | null = null;
+  if (value.agent_version !== undefined) {
+    if (typeof value.agent_version !== "string" || !AGENT_VERSION_RE.test(value.agent_version)) {
+      return errorResponse("INVALID_REQUEST", 400);
+    }
+    agentVersion = value.agent_version;
+  }
+
   const sessions = parseSessionStates(value.sessions);
   if (!sessions) return errorResponse("INVALID_REQUEST", 400);
 
@@ -41,10 +52,11 @@ export async function POST(request: Request, { params }: Context) {
     await db.execute({
       sql: `UPDATE nodes SET reported_revision = ?,
               applied_revision = CASE WHEN ? = 'applied' THEN ? ELSE applied_revision END,
-              status = ?, error_code = ?, status_json = ?, status_at = ?
+              status = ?, error_code = ?, status_json = ?, status_at = ?,
+              agent_version = COALESCE(?, agent_version)
             WHERE id = ? AND reported_revision <= ?`,
       args: [revision, value.status, revision, value.status, value.code || null,
-        JSON.stringify(sessions), new Date().toISOString(), id, revision],
+        JSON.stringify(sessions), new Date().toISOString(), agentVersion, id, revision],
     });
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store, max-age=0" } });
   } catch {

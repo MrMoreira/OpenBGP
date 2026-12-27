@@ -36,6 +36,9 @@ const (
 	statusReportInterval = 60 * time.Second
 )
 
+// Overridden at release build time via -ldflags "-X main.agentVersion=...".
+var agentVersion = "0.2.0"
+
 // Error codes reported to the panel. Keep in sync with errors.* in web/languages/en.json.
 const (
 	codeConfigInvalid    = "CONFIG_INVALID"
@@ -372,10 +375,11 @@ func reportWithStates(api string, c *Credential, revision int64, status, code st
 		states = []SessionState{}
 	}
 	body, _ := json.Marshal(map[string]any{
-		"revision": revision,
-		"status":   status, // "applied" | "failed"
-		"code":     code,   // machine-readable, translated by the panel
-		"sessions": states,
+		"revision":      revision,
+		"status":        status, // "applied" | "failed"
+		"code":          code,   // machine-readable, translated by the panel
+		"sessions":      states,
+		"agent_version": agentVersion,
 	})
 	endpoint := fmt.Sprintf("%s/api/v1/nodes/%s/status", api, url.PathEscape(c.NodeID))
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))

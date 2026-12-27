@@ -1,3 +1,17 @@
+export const SESSION_ROLES = [
+  "upstream",
+  "downstream",
+  "peering",
+  "route_server",
+  "ibgp_mesh",
+  "route_reflector",
+] as const;
+
+export type SessionRole = (typeof SESSION_ROLES)[number];
+
+const SESSION_ROLE_SET = new Set<string>(SESSION_ROLES);
+const PROVIDER_LABEL_RE = /^[\p{L}\p{N} ._\-/():&]+$/u;
+
 export type DesiredInput = {
   revision?: number;
   asn: number;
@@ -13,6 +27,8 @@ export type DesiredInput = {
     source_address?: string;
     next_hop_self?: boolean;
     rr_client?: boolean;
+    role?: SessionRole;
+    provider?: string;
   }>;
 };
 
@@ -265,6 +281,8 @@ export function parseDesired(value: unknown): DesiredInput | null {
         "source_address",
         "next_hop_self",
         "rr_client",
+        "role",
+        "provider",
       ])
     ) {
       return null;
@@ -275,6 +293,8 @@ export function parseDesired(value: unknown): DesiredInput | null {
     const sourceAddress = valueSession.source_address ?? "";
     const nextHopSelf = valueSession.next_hop_self ?? false;
     const rrClient = valueSession.rr_client ?? false;
+    const rawRole = valueSession.role ?? "";
+    const rawProvider = valueSession.provider ?? "";
 
     const neighborFamily = typeof neighbor === "string" ? isValidUnicastPeerIp(neighbor) : null;
     if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(name) || names.has(name)) return null;
@@ -294,6 +314,22 @@ export function parseDesired(value: unknown): DesiredInput | null {
     // Route Reflector client ("rr client") is only valid on iBGP sessions (neighbor_asn == local asn).
     if (rrClient && Number(neighborAsn) !== localAsn) return null;
 
+    let sessionRole: SessionRole | undefined;
+    if (typeof rawRole !== "string") return null;
+    const trimmedRole = rawRole.trim();
+    if (trimmedRole !== "") {
+      if (!SESSION_ROLE_SET.has(trimmedRole)) return null;
+      sessionRole = trimmedRole as SessionRole;
+    }
+
+    let providerLabel: string | undefined;
+    if (typeof rawProvider !== "string") return null;
+    const trimmedProvider = rawProvider.trim();
+    if (trimmedProvider !== "") {
+      if (trimmedProvider.length > 48 || !PROVIDER_LABEL_RE.test(trimmedProvider)) return null;
+      providerLabel = trimmedProvider;
+    }
+
     const canonicalNeighbor =
       neighborFamily === "v6" ? formatIpv6(parseIpv6(neighbor as string)!) : (neighbor as string);
 
@@ -306,6 +342,8 @@ export function parseDesired(value: unknown): DesiredInput | null {
       ...(canonicalSource ? { source_address: canonicalSource } : {}),
       ...(nextHopSelf ? { next_hop_self: true } : {}),
       ...(rrClient ? { rr_client: true } : {}),
+      ...(sessionRole ? { role: sessionRole } : {}),
+      ...(providerLabel ? { provider: providerLabel } : {}),
     });
     names.add(name);
   }

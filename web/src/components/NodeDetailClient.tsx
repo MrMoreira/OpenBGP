@@ -4,8 +4,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { isAgentOutdated } from "@/lib/agent-version";
 import { splitCommunityLines, splitLinesOrCommas } from "@/lib/format";
 import type { AuthorizedPrefix, NodeConfig, NodeItem, PrefixRequest } from "@/lib/panel-types";
+import AgentUpdateModal from "./AgentUpdateModal";
 import CommunityBuilder from "./CommunityBuilder";
 import RouteTopologyMap, { type TopologyPeer, type TopologyPrefix } from "./RouteTopologyMap";
 import { AutoRefresh, EmptyState, LiveDot, StatusPill, TimeAgo, useApi } from "./ui/Bits";
@@ -16,10 +18,38 @@ import { useToast } from "./ui/Toast";
 type TabId = "overview" | "config" | "prefixes" | "danger";
 
 type IpMode = "v4" | "v6" | "dual";
+type SessionRole =
+  | ""
+  | "upstream"
+  | "downstream"
+  | "peering"
+  | "route_server"
+  | "ibgp_mesh"
+  | "route_reflector";
+
+type RawConfigSession = NodeConfig["sessions"][number] & {
+  role?: string;
+  provider?: string;
+};
+
+const VALID_ROLES = new Set<string>([
+  "upstream",
+  "downstream",
+  "peering",
+  "route_server",
+  "ibgp_mesh",
+  "route_reflector",
+]);
+
+function asSessionRole(raw: unknown): SessionRole {
+  return typeof raw === "string" && VALID_ROLES.has(raw) ? (raw as SessionRole) : "";
+}
 
 type SessionDraft = {
   id: string;
   name: string;
+  role: SessionRole;
+  provider: string;
   ip_mode: IpMode;
   neighbor_ip: string;
   neighbor_ip_v6: string;
@@ -52,6 +82,8 @@ function buildInitialSessionDrafts(config: NodeConfig | null): SessionDraft[] {
       {
         id: makeSessionDraftId(),
         name: "upstream1",
+        role: "",
+        provider: "",
         ip_mode: "v4",
         neighbor_ip: "",
         neighbor_ip_v6: "",
@@ -91,6 +123,8 @@ function buildInitialSessionDrafts(config: NodeConfig | null): SessionDraft[] {
       drafts.push({
         id: makeSessionDraftId(),
         name: s.name,
+        role: asSessionRole((s as RawConfigSession).role),
+        provider: typeof (s as RawConfigSession).provider === "string" ? String((s as RawConfigSession).provider) : "",
         ip_mode: "dual",
         neighbor_ip: s.neighbor_ip,
         neighbor_ip_v6: paired.neighbor_ip,
@@ -110,6 +144,8 @@ function buildInitialSessionDrafts(config: NodeConfig | null): SessionDraft[] {
     drafts.push({
       id: makeSessionDraftId(),
       name: s.name,
+      role: asSessionRole((s as RawConfigSession).role),
+      provider: typeof (s as RawConfigSession).provider === "string" ? String((s as RawConfigSession).provider) : "",
       ip_mode: isV6 ? "v6" : "v4",
       neighbor_ip: isV6 ? "" : s.neighbor_ip,
       neighbor_ip_v6: isV6 ? s.neighbor_ip : "",
@@ -128,6 +164,7 @@ function buildInitialSessionDrafts(config: NodeConfig | null): SessionDraft[] {
 }
 
 type Props = {
+  appUrl?: string;
   isAdmin: boolean;
   node: NodeItem;
   config: NodeConfig | null;
@@ -137,6 +174,7 @@ type Props = {
 
 // Detailed node workspace with sliding tabs for sessions, BGP desired state, prefixes, and danger zone.
 export default function NodeDetailClient({
+  appUrl = "",
   isAdmin,
   node,
   config,
@@ -171,14 +209,17 @@ export default function NodeDetailClient({
   const [prefixesText, setPrefixesText] = useState((config?.prefixes ?? []).join("\n"));
   const [communitiesText, setCommunitiesText] = useState((config?.communities ?? []).join("\n"));
   const [sessions, setSessions] = useState<SessionDraft[]>(() => buildInitialSessionDrafts(config));
+  const [roleFilter, setRoleFilter] = useState<"all" | SessionRole>("all");
   const [pushing, setPushing] = useState(false);
 
   // Prefix form and revoke confirmation modal state.
   const [prefixInput, setPrefixInput] = useState("");
   const [prefixBusy, setPrefixBusy] = useState(false);
+  const [togglingPrefix, setTogglingPrefix] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
 
   // Clone / duplicate BGP config modal state (Anycast / multi-node).
   const [cloneOpen, setCloneOpen] = useState(false);
@@ -279,6 +320,8 @@ export default function NodeDetailClient({
       {
         id: makeSessionDraftId(),
         name: `upstream${prev.length + 1}`,
+        role: "",
+        provider: "",
         ip_mode: "v4",
         neighbor_ip: "",
         neighbor_ip_v6: "",
@@ -308,6 +351,8 @@ export default function NodeDetailClient({
         neighbor_asn: Number(s.neighbor_asn),
         multihop: Number(s.multihop || 0),
         password: s.password,
+        ...(s.role ? { role: s.role } : {}),
+        ...(s.provider.trim() ? { provider: s.provider.trim() } : {}),
         ...(s.next_hop_self ? { next_hop_self: true } : {}),
         ...(isIbgp && s.rr_client ? { rr_client: true } : {}),
       };
@@ -382,6 +427,59 @@ export default function NodeDetailClient({
     }
     setPrefixInput("");
     toast.ok(isAdmin ? tDash("prefix_saved") : tDash("prefix_requested"));
+    router.refresh();
+  }
+
+  async function togglePrefixAnnouncement(prefix: string) {
+    if (!config || !config.asn || !config.router_id || config.sessions.length === 0) {
+      toast.error(t("prefix_toggle_need_session"));
+      return;
+    }
+
+    const current = splitLinesOrCommas(prefixesText);
+    const isAnnounced = current.includes(prefix);
+    const nextPrefixes = isAnnounced
+      ? current.filter((item) => item !== prefix)
+      : [...current, prefix];
+
+    const payload = {
+      asn: config.asn,
+      router_id: config.router_id,
+      prefixes: nextPrefixes,
+      communities: config.communities,
+      sessions: config.sessions.map((s) => {
+        const meta = s as RawConfigSession;
+        const role = asSessionRole(meta.role);
+        const provider = typeof meta.provider === "string" ? meta.provider.trim() : "";
+        return {
+          name: s.name,
+          neighbor_ip: s.neighbor_ip,
+          neighbor_asn: s.neighbor_asn ?? config.asn,
+          multihop: s.multihop,
+          password: "",
+          ...(role ? { role } : {}),
+          ...(provider ? { provider } : {}),
+          ...(s.source_address ? { source_address: s.source_address } : {}),
+          ...(s.next_hop_self ? { next_hop_self: true } : {}),
+          ...(s.rr_client ? { rr_client: true } : {}),
+        };
+      }),
+    };
+
+    setTogglingPrefix(prefix);
+    const res = await call(`/api/v1/admin/nodes/${node.id}/desired`, "PUT", payload);
+    setTogglingPrefix(null);
+    if (!res.ok) {
+      toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
+      return;
+    }
+
+    setPrefixesText(nextPrefixes.join("\n"));
+    toast.ok(
+      isAnnounced
+        ? t("prefix_withdrawn_toast", { prefix, revision: String(res.data.revision) })
+        : t("prefix_announced_toast", { prefix, revision: String(res.data.revision) })
+    );
     router.refresh();
   }
 
@@ -486,6 +584,11 @@ export default function NodeDetailClient({
           : s.neighbor_ip
             ? "v4"
             : undefined;
+        const role = asSessionRole((s as RawConfigSession).role);
+        const provider =
+          typeof (s as RawConfigSession).provider === "string"
+            ? String((s as RawConfigSession).provider).trim()
+            : "";
         return {
           key: `${node.id}:${s.name}`,
           name: s.name,
@@ -493,6 +596,8 @@ export default function NodeDetailClient({
           nodeId: node.id,
           state,
           family,
+          roleLabel: role ? t(`session_role_${role}`) : undefined,
+          provider: provider || undefined,
         };
       })
     : node.sessions.map((s) => ({
@@ -552,6 +657,23 @@ export default function NodeDetailClient({
             </span>
             <span>
               {t("last_seen")}: <TimeAgo iso={node.last_seen_at} fallback={tCommon("never")} />
+            </span>
+            <span className="row" style={{ gap: 6 }}>
+              <span className="mono faint">
+                {node.agent_version?.trim()
+                  ? `v${node.agent_version.trim().replace(/^v/i, "")}`
+                  : t("agent_version_legacy")}
+              </span>
+              {isAgentOutdated(node.agent_version) && (
+                <button
+                  type="button"
+                  className="chip"
+                  style={{ fontSize: 11, padding: "1px 8px", minHeight: 0 }}
+                  onClick={() => setUpdateOpen(true)}
+                >
+                  {t("agent_update_chip")}
+                </button>
+              )}
             </span>
           </div>
         </div>
@@ -755,7 +877,44 @@ export default function NodeDetailClient({
               </button>
             </div>
 
+            {sessions.length > 1 && (
+              <div className="chips">
+                <button
+                  type="button"
+                  className="chip"
+                  aria-pressed={roleFilter === "all"}
+                  onClick={() => setRoleFilter("all")}
+                >
+                  {t("session_filter_all")} <small>{sessions.length}</small>
+                </button>
+                {(
+                  [
+                    "upstream",
+                    "downstream",
+                    "peering",
+                    "route_server",
+                    "ibgp_mesh",
+                    "route_reflector",
+                  ] as const
+                )
+                  .filter((r) => sessions.some((s) => s.role === r))
+                  .map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className="chip"
+                      aria-pressed={roleFilter === r}
+                      onClick={() => setRoleFilter(roleFilter === r ? "all" : r)}
+                    >
+                      {t(`session_role_${r}`)}{" "}
+                      <small>{sessions.filter((s) => s.role === r).length}</small>
+                    </button>
+                  ))}
+              </div>
+            )}
+
             {sessions.map((session, idx) => {
+              if (roleFilter !== "all" && session.role !== roleFilter) return null;
               const isIbgp = asn.trim() !== "" && session.neighbor_asn.trim() === asn.trim();
               return (
                 <div key={session.id} className="session-card">
@@ -851,6 +1010,37 @@ export default function NodeDetailClient({
                         placeholder={session.has_password ? t("password_kept_hint") : ""}
                         value={session.password}
                         onChange={(e) => updateSession(idx, "password", e.target.value)}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>{t("session_role_label")}</span>
+                      <select
+                        className="select"
+                        value={session.role}
+                        onChange={(e) =>
+                          updateSession(idx, "role", asSessionRole(e.target.value))
+                        }
+                      >
+                        <option value="">{t("session_role_none")}</option>
+                        <option value="upstream">{t("session_role_upstream")}</option>
+                        <option value="downstream">{t("session_role_downstream")}</option>
+                        <option value="peering">{t("session_role_peering")}</option>
+                        <option value="route_server">{t("session_role_route_server")}</option>
+                        <option value="ibgp_mesh">{t("session_role_ibgp_mesh")}</option>
+                        <option value="route_reflector">{t("session_role_route_reflector")}</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>{t("session_provider_label")}</span>
+                      <input
+                        className="input"
+                        maxLength={48}
+                        placeholder={t("session_provider_placeholder")}
+                        value={session.provider}
+                        onChange={(e) => updateSession(idx, "provider", e.target.value)}
                       />
                     </label>
                   </div>
@@ -1022,25 +1212,54 @@ export default function NodeDetailClient({
               <EmptyState icon="shield" title={tPref("empty_authorized")} />
             ) : (
               <div className="list">
-                {authorizedPrefixes.map((p) => (
-                  <div key={p.prefix} className="list-item">
-                    <span className="tag">{p.prefix}</span>
-                    <div className="row">
-                      <span className="faint" style={{ fontSize: 12 }}>
-                        <TimeAgo iso={p.authorized_at} />
-                      </span>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => setRevokeTarget(p.prefix)}
-                        >
-                          {tDash("revoke_prefix_button")}
-                        </button>
-                      )}
+                {authorizedPrefixes.map((p) => {
+                  const announcedSet = new Set(splitLinesOrCommas(prefixesText));
+                  const isAnnounced = announcedSet.has(p.prefix);
+                  const isBusyRow = togglingPrefix === p.prefix;
+                  return (
+                    <div key={p.prefix} className="list-item">
+                      <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+                        <span className="tag">{p.prefix}</span>
+                        <span className={`pill ${isAnnounced ? "pill-ok" : ""}`}>
+                          <span
+                            className={`dot ${isAnnounced ? "dot-ok dot-live" : ""}`}
+                            aria-hidden="true"
+                          />
+                          {isAnnounced
+                            ? t("prefix_state_announced")
+                            : t("prefix_state_not_announced")}
+                        </span>
+                      </div>
+                      <div className="row" style={{ gap: 8 }}>
+                        <span className="faint" style={{ fontSize: 12 }}>
+                          <TimeAgo iso={p.authorized_at} />
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isAnnounced ? "btn-secondary" : "btn-success"}`}
+                            disabled={togglingPrefix !== null}
+                            onClick={() => togglePrefixAnnouncement(p.prefix)}
+                          >
+                            {isBusyRow && <span className="spinner" aria-hidden="true" />}
+                            {isAnnounced
+                              ? t("prefix_action_stop")
+                              : t("prefix_action_announce")}
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => setRevokeTarget(p.prefix)}
+                          >
+                            {tDash("revoke_prefix_button")}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1203,6 +1422,12 @@ export default function NodeDetailClient({
           <span className="mono">{node.hostname}</span>
         </div>
       </Modal>
+      <AgentUpdateModal
+        open={updateOpen}
+        onClose={() => setUpdateOpen(false)}
+        appUrl={appUrl}
+        outdatedNodes={isAgentOutdated(node.agent_version) ? [node] : []}
+      />
     </>
   );
 }

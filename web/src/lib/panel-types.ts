@@ -13,6 +13,7 @@ export type NodeItem = {
   applied_revision: number;
   created_at: string;
   last_seen_at: string | null;
+  agent_version: string;
   sessions: SessionState[];
 };
 

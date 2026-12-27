@@ -8,6 +8,7 @@ import type { NodeItem } from "@/lib/panel-types";
 import EnrollModal from "./EnrollModal";
 import NodeCard from "./NodeCard";
 import RouteTopologyMap from "./RouteTopologyMap";
+import WorldNetworkMap from "./WorldNetworkMap";
 import { AutoRefresh, EmptyState } from "./ui/Bits";
 import { Icon } from "./ui/Icon";
 
@@ -54,7 +55,7 @@ export default function OverviewClient({
         </button>
       </div>
 
-      <section className="grid-stats">
+      <section className="grid-stats kpi-strip">
         <div className="card stat rise" style={{ ["--i" as string]: 0 }}>
           <div className="stat-top">
             <span>{t("stat_nodes")}</span>
@@ -131,7 +132,8 @@ export default function OverviewClient({
         </section>
       ) : (
         <>
-          <div style={{ marginTop: 22 }}>
+          <div className="stack-lg" style={{ marginTop: 22 }}>
+            <WorldNetworkMap nodes={nodes} />
             <RouteTopologyMap nodes={nodes} interactive />
           </div>
 

@@ -20,6 +20,8 @@ export type TopologyPeer = {
   nodeId: string;
   state: "established" | "down" | "pending";
   family?: IpFamily;
+  roleLabel?: string;
+  provider?: string;
   /** Optional relative traffic share (0..1) to scale stroke width and flow speed. */
   trafficShare?: number;
 };
@@ -477,23 +479,26 @@ export default function RouteTopologyMap({
                   />
                   <text
                     x={PEER_X + 26}
-                    y={pos.y + (peer.subtitle ? 24 : 30)}
+                    y={pos.y + (peer.subtitle || peer.provider || peer.roleLabel ? 24 : 30)}
                     fontSize={12.5}
                     fontWeight={600}
                     fill="var(--text)"
                     style={{ fontFamily: "var(--mono)" }}
                   >
-                    {trunc(peer.name, fam ? 17 : 21)}
+                    {trunc(peer.provider || peer.name, fam ? 17 : 21)}
                   </text>
-                  {peer.subtitle && (
+                  {(peer.roleLabel || peer.subtitle) && (
                     <text
                       x={PEER_X + 26}
                       y={pos.y + 40}
-                      fontSize={11}
+                      fontSize={10.5}
                       fill="var(--text-2)"
                       style={{ fontFamily: "var(--mono)" }}
                     >
-                      {trunc(peer.subtitle, 24)}
+                      {trunc(
+                        [peer.roleLabel, peer.subtitle].filter(Boolean).join(" · "),
+                        26
+                      )}
                     </text>
                   )}
                   {fam && (
