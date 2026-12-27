@@ -114,6 +114,10 @@
     "enroll_waiting": "Waiting for VPS to enroll...",
     "enroll_connected": "Node {hostname} connected!",
     "enroll_open_node": "Open node",
+    "enroll_cli_heading": "Link later with the openbgp CLI",
+    "enroll_cli_desc": "The default cloud-init pre-installs BIRD 2, the agent, and the openbgp CLI with this panel's URL.",
+    "enroll_cli_label": "Link command",
+    "enroll_cli_switch_hint": "Tip: pass a URL (sudo openbgp link <TOKEN> https://other-panel.com) to switch panels later without reinstalling.",
     "delete_title": "Remove this node?",
     "delete_body": "This deletes {hostname} along with its desired BGP revisions and prefix authorizations from the panel.",
     "password_kept_hint": "Leave blank to keep existing password (or enter a new one)",
@@ -131,7 +135,16 @@
     "save_node_button": "Save node",
     "node_details_saved": "Node name and location updated.",
     "dual_stack_prefixes_hint": "Supports public IPv4 and IPv6 CIDRs (one per line or comma-separated). Leave blank to withdraw all announcements.",
-    "router_id_v4_hint": "Always an IPv4 address (required by BGP / BIRD 2 even for IPv6-only sessions)."
+    "router_id_v4_hint": "Always an IPv4 address (required by BGP / BIRD 2 even for IPv6-only sessions).",
+    "ip_mode_v4": "IPv4",
+    "ip_mode_v6": "IPv6",
+    "ip_mode_dual": "Dual-Stack",
+    "neighbor_ipv4_label": "Neighbor IPv4",
+    "neighbor_ipv6_label": "Neighbor IPv6",
+    "source_ipv4_label": "Source IPv4 (optional)",
+    "source_ipv6_label": "Source IPv6 (optional)",
+    "dual_stack_session_hint": "Creates paired {name} (IPv4) and {name}_v6 (IPv6) BIRD 2 sessions sharing ASN, password, and options.",
+    "rename_node_aria": "Rename node"
   },
   "prefixes": {
     "title": "Prefixes",

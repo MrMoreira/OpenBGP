@@ -52,6 +52,36 @@ export function buildInstallCommand(options: {
   return `curl -fsSL ${scriptUrl} | sudo ${envPrefix}sh`;
 }
 
+
+// Builds a concise "sudo openbgp link ..." command for VPSes where the agent and
+// openbgp CLI were already installed (e.g. via the reusable default cloud-init template).
+export function buildOpenBgpLinkCommand(options: {
+  token?: string;
+  appUrl?: string;
+  location?: string;
+  includeUrl?: boolean;
+}): string {
+  const token = options.token ? sanitizeSingleLine(options.token) : "";
+  const location = options.location ? sanitizeSingleLine(options.location) : "";
+  const url = options.includeUrl && options.appUrl ? normalizeAppUrl(options.appUrl) : "";
+  const parts = ["sudo openbgp link", token ? shellQuote(token) : "<TOKEN>"];
+  if (url) {
+    parts.push(shellQuote(url));
+    if (location) parts.push(shellQuote(location));
+  } else if (location) {
+    parts.push('""', shellQuote(location));
+  }
+  return parts.join(" ");
+}
+
+// Embedded POSIX sh CLI installed to /usr/local/bin/openbgp (kept in sync with server/install/openbgp).
+const OPENBGP_CLI_SCRIPT = "#!/bin/sh\n# OpenBGP VPS CLI helper.\n# Never prints enrollment tokens or node secrets.\nset -eu\n\nCONF_DIR=\"/etc/openbgp\"\nENV_FILE=\"$CONF_DIR/agent.env\"\nTOKEN_FILE=\"$CONF_DIR/enroll.token\"\nCRED_FILE=\"$CONF_DIR/credential.json\"\n\nusage() {\n  cat <<'EOF'\nUsage: openbgp <command> [args]\n\nCommands:\n  link [--force] <TOKEN> [PANEL_URL] [LOCATION]\n                     Link this VPS to a panel using a single-use enroll token.\n  status             Show agent, BIRD 2, API URL, location, and enrollment state.\n  sessions           Show BGP session states (birdc show protocols).\n  routes             Show routing table summary (birdc show route).\n  logs [-f]          Show recent openbgp-agent logs (-f / --follow to stream).\n  restart            Restart the openbgp-agent systemd service.\n  doctor             Run quick health checks (BIRD, service, permissions, API).\n  help               Show this help message.\nEOF\n}\n\nrequire_root() {\n  if [ \"$(id -u)\" -ne 0 ]; then\n    echo \"Please run this command as root (e.g. with sudo).\" >&2\n    exit 1\n  fi\n}\n\nread_env_var() {\n  key=\"$1\"\n  if [ -f \"$ENV_FILE\" ]; then\n    sed -n \"s/^${key}=//p\" \"$ENV_FILE\" | head -n 1 | tr -d '\\r\\n'\n  fi\n}\n\nbird_service_state() {\n  if systemctl is-active --quiet bird 2>/dev/null; then\n    echo \"active (bird)\"\n  elif systemctl is-active --quiet bird2 2>/dev/null; then\n    echo \"active (bird2)\"\n  else\n    echo \"inactive\"\n  fi\n}\n\nvalidate_api_url() {\n  url=\"$1\"\n  case \"$url\" in\n    https://*) return 0 ;;\n    http://localhost*|http://127.0.0.1*|http://\\[::1\\]*) return 0 ;;\n    *) return 1 ;;\n  esac\n}\n\ncmd_link() {\n  require_root\n  force=0\n  if [ \"${1:-}\" = \"--force\" ]; then\n    force=1\n    shift\n  fi\n\n  token=\"$(printf '%s' \"${1:-}\" | tr -d '\\r\\n')\"\n  if [ -z \"$token\" ]; then\n    echo \"Usage: sudo openbgp link [--force] <TOKEN> [PANEL_URL] [LOCATION]\" >&2\n    exit 1\n  fi\n\n  api_url=\"$(printf '%s' \"${2:-}\" | tr -d '\\r\\n')\"\n  if [ -z \"$api_url\" ]; then\n    api_url=\"$(read_env_var OPENBGP_API)\"\n  fi\n  api_url=\"${api_url%/}\"\n\n  if [ -z \"$api_url\" ]; then\n    echo \"No panel URL configured. Pass it explicitly: sudo openbgp link <TOKEN> https://panel.example.com\" >&2\n    exit 1\n  fi\n  if ! validate_api_url \"$api_url\"; then\n    echo \"Invalid panel URL (expected https://...).\" >&2\n    exit 1\n  fi\n\n  location=\"$(printf '%s' \"${3:-}\" | tr -d '\\r\\n')\"\n  if [ -z \"$location\" ]; then\n    location=\"$(read_env_var OPENBGP_LOCATION)\"\n  fi\n\n  metrics=\"$(read_env_var OPENBGP_METRICS_ENABLED)\"\n  poll_interval=\"$(read_env_var OPENBGP_POLL_INTERVAL)\"\n\n  if [ -f \"$CRED_FILE\" ]; then\n    if [ \"$force\" -eq 1 ]; then\n      rm -f \"$CRED_FILE\"\n    else\n      echo \"This VPS is already enrolled ($CRED_FILE exists).\" >&2\n      echo \"Run with --force to replace the existing credential and re-link.\" >&2\n      exit 1\n    fi\n  fi\n\n  mkdir -p \"$CONF_DIR\"\n  chmod 0700 \"$CONF_DIR\"\n\n  {\n    printf 'OPENBGP_API=%s\\n' \"$api_url\"\n    if [ -n \"$location\" ]; then\n      printf 'OPENBGP_LOCATION=%s\\n' \"$location\"\n    fi\n    if [ -n \"$metrics\" ]; then\n      printf 'OPENBGP_METRICS_ENABLED=%s\\n' \"$metrics\"\n    fi\n    if [ -n \"$poll_interval\" ]; then\n      printf 'OPENBGP_POLL_INTERVAL=%s\\n' \"$poll_interval\"\n    fi\n  } > \"$ENV_FILE\"\n  chmod 0644 \"$ENV_FILE\"\n\n  (\n    umask 077\n    printf '%s' \"$token\" > \"$TOKEN_FILE\"\n  )\n  chmod 0600 \"$TOKEN_FILE\"\n\n  systemctl daemon-reload\n  systemctl enable openbgp-agent >/dev/null 2>&1 || true\n  systemctl restart openbgp-agent\n\n  echo \"OpenBGP node linking with $api_url\"\n  echo \"Check status with: openbgp status\"\n}\n\ncmd_status() {\n  api_url=\"$(read_env_var OPENBGP_API)\"\n  location=\"$(read_env_var OPENBGP_LOCATION)\"\n  agent_state=\"$(systemctl is-active openbgp-agent 2>/dev/null || echo \"inactive\")\"\n  bird_state=\"$(bird_service_state)\"\n\n  if [ -f \"$CRED_FILE\" ]; then\n    enroll_state=\"enrolled\"\n  elif [ -f \"$TOKEN_FILE\" ]; then\n    enroll_state=\"pending (token present)\"\n  else\n    enroll_state=\"not linked\"\n  fi\n\n  echo \"Agent:    $agent_state\"\n  echo \"BIRD:     $bird_state\"\n  echo \"Panel:    ${api_url:-<unset>}\"\n  echo \"Location: ${location:-<unset>}\"\n  echo \"Status:   $enroll_state\"\n}\n\ncmd_sessions() {\n  if ! command -v birdc >/dev/null 2>&1; then\n    echo \"birdc not found.\" >&2\n    exit 1\n  fi\n  birdc show protocols || {\n    echo \"Could not query BIRD 2. Is the bird service running?\" >&2\n    exit 1\n  }\n}\n\ncmd_routes() {\n  if ! command -v birdc >/dev/null 2>&1; then\n    echo \"birdc not found.\" >&2\n    exit 1\n  fi\n  birdc show route || {\n    echo \"Could not query BIRD 2. Is the bird service running?\" >&2\n    exit 1\n  }\n}\n\ncmd_logs() {\n  if [ \"${1:-}\" = \"-f\" ] || [ \"${1:-}\" = \"--follow\" ]; then\n    exec journalctl -u openbgp-agent -f\n  fi\n  exec journalctl -u openbgp-agent -n 40 --no-pager\n}\n\ncmd_restart() {\n  require_root\n  systemctl restart openbgp-agent\n  echo \"openbgp-agent: $(systemctl is-active openbgp-agent 2>/dev/null || echo \"inactive\")\"\n}\n\ncmd_doctor() {\n  ok=1\n  if command -v birdc >/dev/null 2>&1; then\n    echo \"[OK] birdc installed\"\n  else\n    echo \"[FAIL] birdc not found\"\n    ok=0\n  fi\n\n  bird_state=\"$(bird_service_state)\"\n  case \"$bird_state\" in\n    active*) echo \"[OK] BIRD service is $bird_state\" ;;\n    *) echo \"[FAIL] BIRD service is inactive\"; ok=0 ;;\n  esac\n\n  if systemctl is-active --quiet openbgp-agent 2>/dev/null; then\n    echo \"[OK] openbgp-agent service is active\"\n  else\n    echo \"[WARN] openbgp-agent service is inactive\"\n  fi\n\n  if [ -d \"$CONF_DIR\" ]; then\n    perms=\"$(stat -c '%a' \"$CONF_DIR\" 2>/dev/null || echo \"\")\"\n    if [ \"$perms\" = \"700\" ]; then\n      echo \"[OK] $CONF_DIR permissions are 0700\"\n    else\n      echo \"[WARN] $CONF_DIR permissions are ${perms:-unknown} (expected 700)\"\n    fi\n  else\n    echo \"[WARN] $CONF_DIR does not exist\"\n  fi\n\n  api_url=\"$(read_env_var OPENBGP_API)\"\n  if [ -n \"$api_url\" ]; then\n    if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 5 \"${api_url%/}/api/v1/health\" >/dev/null 2>&1; then\n      echo \"[OK] Panel health check reachable: ${api_url%/}/api/v1/health\"\n    else\n      echo \"[FAIL] Could not reach ${api_url%/}/api/v1/health\"\n      ok=0\n    fi\n  else\n    echo \"[WARN] OPENBGP_API is not set in $ENV_FILE\"\n  fi\n\n  [ \"$ok\" -eq 1 ]\n}\n\ncmd=\"${1:-help}\"\nif [ $# -gt 0 ]; then\n  shift\nfi\n\ncase \"$cmd\" in\n  link) cmd_link \"$@\" ;;\n  status) cmd_status ;;\n  sessions) cmd_sessions ;;\n  routes) cmd_routes ;;\n  logs) cmd_logs \"$@\" ;;\n  restart) cmd_restart ;;\n  doctor) cmd_doctor ;;\n  help|-h|--help) usage ;;\n  *)\n    echo \"Unknown command: $cmd\" >&2\n    usage >&2\n    exit 1\n    ;;\nesac";
+
+function indentLines(text: string, spaces: number): string {
+  const pad = " ".repeat(spaces);
+  return text.split("\n").map((line) => (line.length ? pad + line : "")).join("\n");
+}
+
 // Builds a cloud-init YAML file.
 // When `token` is omitted, generates a reusable provider/image template where the
 // agent stays installed and inactive until `/etc/openbgp/enroll.token` is provided.
@@ -126,6 +156,11 @@ export function buildCloudInitYaml(options: {
     ``,
     `      [Install]`,
     `      WantedBy=multi-user.target`,
+    `  - path: /usr/local/bin/openbgp`,
+    `    permissions: "0755"`,
+    `    owner: root:root`,
+    `    content: |`,
+    indentLines(OPENBGP_CLI_SCRIPT, 6),
     ``,
     `runcmd:`,
     `  - mkdir -p /etc/openbgp && chmod 0700 /etc/openbgp`,
@@ -320,7 +355,7 @@ export function buildInstallScript(options: {
     `    printf 'OPENBGP_METRICS_ENABLED=true\\n'`,
     `  fi`,
     `  if [ -n "\${OPENBGP_POLL_INTERVAL:-}" ]; then`,
-    `    printf 'OPENBGP_POLL_INTERVAL=%s\\n' "$OPENBGP_POLL_INTERVAL"`,
+    `    printf 'OPENBGP_POLL_INTERVAL=%s\\n' "$(printf '%s' "$OPENBGP_POLL_INTERVAL" | tr -d '\\r\\n')"`,
     `  fi`,
     `} > /etc/openbgp/agent.env`,
     `chmod 0644 /etc/openbgp/agent.env`,
@@ -363,6 +398,12 @@ export function buildInstallScript(options: {
     `[Install]`,
     `WantedBy=multi-user.target`,
     `UNIT`,
+    ``,
+    `# 6. Install openbgp CLI helper (/usr/local/bin/openbgp).`,
+    `cat <<'OPENBGP_CLI' > /usr/local/bin/openbgp`,
+    OPENBGP_CLI_SCRIPT,
+    `OPENBGP_CLI`,
+    `chmod 0755 /usr/local/bin/openbgp`,
     ``,
     `systemctl daemon-reload`,
     `systemctl enable --now bird >/dev/null 2>&1 || systemctl enable --now bird2 >/dev/null 2>&1 || true`,

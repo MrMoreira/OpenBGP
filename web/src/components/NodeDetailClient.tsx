@@ -15,15 +15,20 @@ import { useToast } from "./ui/Toast";
 
 type TabId = "overview" | "config" | "prefixes" | "danger";
 
+type IpMode = "v4" | "v6" | "dual";
+
 type SessionDraft = {
   id: string;
   name: string;
+  ip_mode: IpMode;
   neighbor_ip: string;
+  neighbor_ip_v6: string;
   neighbor_asn: string;
   multihop: string;
   password: string;
   has_password: boolean;
   source_address: string;
+  source_address_v6: string;
   next_hop_self: boolean;
   rr_client: boolean;
 };
@@ -32,6 +37,94 @@ let nextSessionDraftId = 0;
 function makeSessionDraftId(): string {
   nextSessionDraftId += 1;
   return `session-draft-${nextSessionDraftId}`;
+}
+
+function isIpv6Address(ip: string): boolean {
+  return ip.trim().includes(":");
+}
+
+// Collapses paired <base> (IPv4) + <base>_v6 (IPv6) sessions with matching options
+// back into a single Dual-Stack card on load.
+function buildInitialSessionDrafts(config: NodeConfig | null): SessionDraft[] {
+  const raw = config?.sessions ?? [];
+  if (raw.length === 0) {
+    return [
+      {
+        id: makeSessionDraftId(),
+        name: "upstream1",
+        ip_mode: "v4",
+        neighbor_ip: "",
+        neighbor_ip_v6: "",
+        neighbor_asn: "",
+        multihop: "2",
+        password: "",
+        has_password: false,
+        source_address: "",
+        source_address_v6: "",
+        next_hop_self: false,
+        rr_client: false,
+      },
+    ];
+  }
+
+  const byName = new Map(raw.map((s) => [s.name, s]));
+  const consumed = new Set<string>();
+  const drafts: SessionDraft[] = [];
+
+  for (const s of raw) {
+    if (consumed.has(s.name)) continue;
+    const isV6 = isIpv6Address(s.neighbor_ip);
+    const pairedV6Name = `${s.name.slice(0, 29)}_v6`;
+    const paired = !isV6 ? byName.get(pairedV6Name) : undefined;
+
+    if (
+      paired &&
+      !consumed.has(paired.name) &&
+      isIpv6Address(paired.neighbor_ip) &&
+      paired.neighbor_asn === s.neighbor_asn &&
+      paired.multihop === s.multihop &&
+      paired.next_hop_self === s.next_hop_self &&
+      paired.rr_client === s.rr_client
+    ) {
+      consumed.add(s.name);
+      consumed.add(paired.name);
+      drafts.push({
+        id: makeSessionDraftId(),
+        name: s.name,
+        ip_mode: "dual",
+        neighbor_ip: s.neighbor_ip,
+        neighbor_ip_v6: paired.neighbor_ip,
+        neighbor_asn: s.neighbor_asn ? String(s.neighbor_asn) : "",
+        multihop: String(s.multihop),
+        password: "",
+        has_password: s.has_password || paired.has_password,
+        source_address: s.source_address,
+        source_address_v6: paired.source_address,
+        next_hop_self: s.next_hop_self,
+        rr_client: s.rr_client,
+      });
+      continue;
+    }
+
+    consumed.add(s.name);
+    drafts.push({
+      id: makeSessionDraftId(),
+      name: s.name,
+      ip_mode: isV6 ? "v6" : "v4",
+      neighbor_ip: isV6 ? "" : s.neighbor_ip,
+      neighbor_ip_v6: isV6 ? s.neighbor_ip : "",
+      neighbor_asn: s.neighbor_asn ? String(s.neighbor_asn) : "",
+      multihop: String(s.multihop),
+      password: "",
+      has_password: s.has_password,
+      source_address: isV6 ? "" : s.source_address,
+      source_address_v6: isV6 ? s.source_address : "",
+      next_hop_self: s.next_hop_self,
+      rr_client: s.rr_client,
+    });
+  }
+
+  return drafts;
 }
 
 type Props = {
@@ -63,6 +156,8 @@ export default function NodeDetailClient({
 
   const [tab, setTab] = useState<TabId>("overview");
   const tabsRef = useRef<HTMLDivElement>(null);
+  const hostnameInputRef = useRef<HTMLInputElement>(null);
+  const pendingHostnameFocusRef = useRef(false);
   const [indicator, setIndicator] = useState({ x: 0, w: 0 });
 
   // Node identity (display hostname + location) editor state.
@@ -75,35 +170,7 @@ export default function NodeDetailClient({
   const [routerId, setRouterId] = useState(config?.router_id ?? "");
   const [prefixesText, setPrefixesText] = useState((config?.prefixes ?? []).join("\n"));
   const [communitiesText, setCommunitiesText] = useState((config?.communities ?? []).join("\n"));
-  const [sessions, setSessions] = useState<SessionDraft[]>(() =>
-    config?.sessions.length
-      ? config.sessions.map((s) => ({
-          id: makeSessionDraftId(),
-          name: s.name,
-          neighbor_ip: s.neighbor_ip,
-          neighbor_asn: s.neighbor_asn ? String(s.neighbor_asn) : "",
-          multihop: String(s.multihop),
-          password: "",
-          has_password: s.has_password,
-          source_address: s.source_address,
-          next_hop_self: s.next_hop_self,
-          rr_client: s.rr_client,
-        }))
-      : [
-          {
-            id: makeSessionDraftId(),
-            name: "upstream1",
-            neighbor_ip: "",
-            neighbor_asn: "",
-            multihop: "2",
-            password: "",
-            has_password: false,
-            source_address: "",
-            next_hop_self: false,
-            rr_client: false,
-          },
-        ]
-  );
+  const [sessions, setSessions] = useState<SessionDraft[]>(() => buildInitialSessionDrafts(config));
   const [pushing, setPushing] = useState(false);
 
   // Prefix form and revoke confirmation modal state.
@@ -124,6 +191,25 @@ export default function NodeDetailClient({
 
   useEffect(() => setHostname(node.hostname), [node.hostname]);
   useEffect(() => setLocation(node.location), [node.location]);
+
+  // Focuses the hostname input smoothly after jumping to the Overview tab from the heading pencil button.
+  useEffect(() => {
+    if (tab === "overview" && pendingHostnameFocusRef.current) {
+      pendingHostnameFocusRef.current = false;
+      hostnameInputRef.current?.focus();
+      hostnameInputRef.current?.select();
+    }
+  }, [tab]);
+
+  function startQuickRename() {
+    if (tab === "overview") {
+      hostnameInputRef.current?.focus();
+      hostnameInputRef.current?.select();
+    } else {
+      pendingHostnameFocusRef.current = true;
+      setTab("overview");
+    }
+  }
 
   // Measures the active tab button to slide the accent underline smoothly via transform.
   useLayoutEffect(() => {
@@ -193,12 +279,15 @@ export default function NodeDetailClient({
       {
         id: makeSessionDraftId(),
         name: `upstream${prev.length + 1}`,
+        ip_mode: "v4",
         neighbor_ip: "",
+        neighbor_ip_v6: "",
         neighbor_asn: "",
         multihop: "2",
         password: "",
         has_password: false,
         source_address: "",
+        source_address_v6: "",
         next_hop_self: false,
         rr_client: false,
       },
@@ -212,24 +301,59 @@ export default function NodeDetailClient({
   async function pushConfig(event: React.FormEvent) {
     event.preventDefault();
     setPushing(true);
+    const serializedSessions = sessions.flatMap((s) => {
+      const isIbgp = Number(s.neighbor_asn) === Number(asn) && Number(asn) > 0;
+      const baseName = s.name.trim();
+      const shared = {
+        neighbor_asn: Number(s.neighbor_asn),
+        multihop: Number(s.multihop || 0),
+        password: s.password,
+        ...(s.next_hop_self ? { next_hop_self: true } : {}),
+        ...(isIbgp && s.rr_client ? { rr_client: true } : {}),
+      };
+      if (s.ip_mode === "v6") {
+        return [
+          {
+            name: baseName,
+            neighbor_ip: s.neighbor_ip_v6.trim(),
+            ...(s.source_address_v6.trim() ? { source_address: s.source_address_v6.trim() } : {}),
+            ...shared,
+          },
+        ];
+      }
+      if (s.ip_mode === "dual") {
+        const v6Name = `${baseName.slice(0, 29)}_v6`;
+        return [
+          {
+            name: baseName,
+            neighbor_ip: s.neighbor_ip.trim(),
+            ...(s.source_address.trim() ? { source_address: s.source_address.trim() } : {}),
+            ...shared,
+          },
+          {
+            name: v6Name,
+            neighbor_ip: s.neighbor_ip_v6.trim(),
+            ...(s.source_address_v6.trim() ? { source_address: s.source_address_v6.trim() } : {}),
+            ...shared,
+          },
+        ];
+      }
+      return [
+        {
+          name: baseName,
+          neighbor_ip: s.neighbor_ip.trim(),
+          ...(s.source_address.trim() ? { source_address: s.source_address.trim() } : {}),
+          ...shared,
+        },
+      ];
+    });
+
     const payload = {
       asn: Number(asn),
       router_id: routerId.trim(),
       prefixes: splitLinesOrCommas(prefixesText),
       communities: splitCommunityLines(communitiesText),
-      sessions: sessions.map((s) => {
-        const isIbgp = Number(s.neighbor_asn) === Number(asn) && Number(asn) > 0;
-        return {
-          name: s.name.trim(),
-          neighbor_ip: s.neighbor_ip.trim(),
-          neighbor_asn: Number(s.neighbor_asn),
-          multihop: Number(s.multihop || 0),
-          password: s.password,
-          ...(s.source_address.trim() ? { source_address: s.source_address.trim() } : {}),
-          ...(s.next_hop_self ? { next_hop_self: true } : {}),
-          ...(isIbgp && s.rr_client ? { rr_client: true } : {}),
-        };
-      }),
+      sessions: serializedSessions,
     };
 
     const res = await call(`/api/v1/admin/nodes/${node.id}/desired`, "PUT", payload);
@@ -392,6 +516,28 @@ export default function NodeDetailClient({
           <div className="row" style={{ gap: 10 }}>
             <LiveDot lastSeen={node.last_seen_at} />
             <h1>{node.hostname}</h1>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              aria-label={t("rename_node_aria")}
+              title={t("rename_node_aria")}
+              onClick={startQuickRename}
+            >
+              <svg
+                width={15}
+                height={15}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </button>
             <StatusPill status={node.status} />
           </div>
           <div className="row muted" style={{ fontSize: 13 }}>
@@ -524,6 +670,7 @@ export default function NodeDetailClient({
                 <label className="field">
                   <span>{t("hostname_label")}</span>
                   <input
+                    ref={hostnameInputRef}
                     className="input input-mono"
                     required
                     maxLength={253}
@@ -612,8 +759,8 @@ export default function NodeDetailClient({
               const isIbgp = asn.trim() !== "" && session.neighbor_asn.trim() === asn.trim();
               return (
                 <div key={session.id} className="session-card">
-                  <div className="row-between">
-                    <div className="row" style={{ gap: 8 }}>
+                  <div className="row-between" style={{ gap: 10, flexWrap: "wrap" }}>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                       <span className="pill pill-accent">#{idx + 1}</span>
                       <div className="seg" role="group">
                         <button
@@ -629,6 +776,29 @@ export default function NodeDetailClient({
                           onClick={() => setSessionMode(idx, "ibgp")}
                         >
                           {t("session_type_ibgp")}
+                        </button>
+                      </div>
+                      <div className="seg" role="group">
+                        <button
+                          type="button"
+                          aria-pressed={session.ip_mode === "v4"}
+                          onClick={() => updateSession(idx, "ip_mode", "v4")}
+                        >
+                          {t("ip_mode_v4")}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={session.ip_mode === "v6"}
+                          onClick={() => updateSession(idx, "ip_mode", "v6")}
+                        >
+                          {t("ip_mode_v6")}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={session.ip_mode === "dual"}
+                          onClick={() => updateSession(idx, "ip_mode", "dual")}
+                        >
+                          {t("ip_mode_dual")}
                         </button>
                       </div>
                     </div>
@@ -650,18 +820,9 @@ export default function NodeDetailClient({
                       <input
                         className="input input-mono"
                         required
+                        maxLength={session.ip_mode === "dual" ? 29 : 32}
                         value={session.name}
                         onChange={(e) => updateSession(idx, "name", e.target.value)}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{tDash("neighbor_ip_label")}</span>
-                      <input
-                        className="input input-mono"
-                        required
-                        placeholder="169.254.169.254"
-                        value={session.neighbor_ip}
-                        onChange={(e) => updateSession(idx, "neighbor_ip", e.target.value)}
                       />
                     </label>
                     <label className="field">
@@ -682,18 +843,6 @@ export default function NodeDetailClient({
                         onChange={(e) => updateSession(idx, "multihop", e.target.value)}
                       />
                     </label>
-                  </div>
-
-                  <div className="form-grid">
-                    <label className="field">
-                      <span>{t("source_address_label")}</span>
-                      <input
-                        className="input input-mono"
-                        placeholder="10.0.0.1"
-                        value={session.source_address}
-                        onChange={(e) => updateSession(idx, "source_address", e.target.value)}
-                      />
-                    </label>
                     <label className="field">
                       <span>{tDash("bgp_password_label")}</span>
                       <input
@@ -705,6 +854,108 @@ export default function NodeDetailClient({
                       />
                     </label>
                   </div>
+
+                  {session.ip_mode === "v4" && (
+                    <div className="form-grid">
+                      <label className="field">
+                        <span>{t("neighbor_ipv4_label")}</span>
+                        <input
+                          className="input input-mono"
+                          required
+                          placeholder="169.254.169.254"
+                          value={session.neighbor_ip}
+                          onChange={(e) => updateSession(idx, "neighbor_ip", e.target.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{t("source_ipv4_label")}</span>
+                        <input
+                          className="input input-mono"
+                          placeholder="198.51.100.1"
+                          value={session.source_address}
+                          onChange={(e) => updateSession(idx, "source_address", e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {session.ip_mode === "v6" && (
+                    <div className="form-grid">
+                      <label className="field">
+                        <span>{t("neighbor_ipv6_label")}</span>
+                        <input
+                          className="input input-mono"
+                          required
+                          placeholder="2001:470:1::1"
+                          value={session.neighbor_ip_v6}
+                          onChange={(e) => updateSession(idx, "neighbor_ip_v6", e.target.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{t("source_ipv6_label")}</span>
+                        <input
+                          className="input input-mono"
+                          placeholder="2001:470:1::2"
+                          value={session.source_address_v6}
+                          onChange={(e) => updateSession(idx, "source_address_v6", e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {session.ip_mode === "dual" && (
+                    <div className="stack" style={{ gap: 10 }}>
+                      <div className="grid-2">
+                        <div className="stack" style={{ gap: 10 }}>
+                          <label className="field">
+                            <span>{t("neighbor_ipv4_label")}</span>
+                            <input
+                              className="input input-mono"
+                              required
+                              placeholder="169.254.169.254"
+                              value={session.neighbor_ip}
+                              onChange={(e) => updateSession(idx, "neighbor_ip", e.target.value)}
+                            />
+                          </label>
+                          <label className="field">
+                            <span>{t("source_ipv4_label")}</span>
+                            <input
+                              className="input input-mono"
+                              placeholder="198.51.100.1"
+                              value={session.source_address}
+                              onChange={(e) => updateSession(idx, "source_address", e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        <div className="stack" style={{ gap: 10 }}>
+                          <label className="field">
+                            <span>{t("neighbor_ipv6_label")}</span>
+                            <input
+                              className="input input-mono"
+                              required
+                              placeholder="2001:470:1::1"
+                              value={session.neighbor_ip_v6}
+                              onChange={(e) => updateSession(idx, "neighbor_ip_v6", e.target.value)}
+                            />
+                          </label>
+                          <label className="field">
+                            <span>{t("source_ipv6_label")}</span>
+                            <input
+                              className="input input-mono"
+                              placeholder="2001:470:1::2"
+                              value={session.source_address_v6}
+                              onChange={(e) => updateSession(idx, "source_address_v6", e.target.value)}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                      <span className="hint">
+                        {t("dual_stack_session_hint", {
+                          name: (session.name.trim() || "upstream").slice(0, 29),
+                        })}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="row" style={{ gap: 18 }}>
                     <label className="row" style={{ gap: 8, cursor: "pointer", fontSize: 13 }}>

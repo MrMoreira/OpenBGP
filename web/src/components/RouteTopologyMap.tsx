@@ -231,16 +231,16 @@ export default function RouteTopologyMap({
                     d={d}
                     className="topo-wire-base"
                     stroke="var(--accent)"
-                    strokeWidth={1.8}
-                    strokeOpacity={active ? 0.38 : 0.25}
+                    strokeWidth={1.5}
+                    strokeOpacity={active ? 0.28 : 0.18}
                   />
                   {active && (
                     <path
                       d={d}
                       className="topo-prefix-wire"
                       stroke="var(--accent)"
-                      strokeWidth={2}
-                      strokeOpacity={0.9}
+                      strokeWidth={2.4}
+                      strokeOpacity={0.92}
                     />
                   )}
                 </g>
@@ -256,8 +256,9 @@ export default function RouteTopologyMap({
             const d = curvePath(NODE_X + COL_W, y1, PEER_X, y2);
             const stroke = stateColor(peer.state);
             const share = Math.min(1, Math.max(0, peer.trafficShare ?? 0.35));
-            const baseWidth = peer.state === "established" ? 1.8 + share * 1.2 : 1.8;
-            const flowSpeed = `${(2.2 - share * 1.0).toFixed(2)}s`;
+            const baseWidth = peer.state === "established" ? 1.5 + share * 0.8 : 1.4;
+            const pulseWidth = peer.state === "established" ? 2.4 + share * 1.1 : 1.4;
+            const flowSpeed = `${(2.2 - share * 0.9).toFixed(2)}s`;
 
             return (
               <g key={`s-${peer.key}`}>
@@ -266,15 +267,15 @@ export default function RouteTopologyMap({
                   className="topo-wire-base"
                   stroke={stroke}
                   strokeWidth={baseWidth}
-                  strokeOpacity={peer.state === "established" ? 0.34 : 0.65}
-                  strokeDasharray={peer.state === "established" ? undefined : "5 5"}
+                  strokeOpacity={peer.state === "established" ? 0.24 : 0.42}
+                  strokeDasharray={peer.state === "established" ? undefined : "3 5"}
                 />
                 {peer.state === "established" && (
                   <path
                     d={d}
                     className="topo-flow-wire"
                     stroke={stroke}
-                    strokeWidth={baseWidth}
+                    strokeWidth={pulseWidth}
                     strokeOpacity={0.95}
                     style={{ ["--flow-speed" as string]: flowSpeed }}
                   />

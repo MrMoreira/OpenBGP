@@ -1606,26 +1606,27 @@ ul.steps {
 /* ---------- route topology map ---------- */
 @keyframes topo-dash {
   to {
-    stroke-dashoffset: -32;
+    stroke-dashoffset: -28;
   }
 }
 
 .topo-wire-base {
   fill: none;
+  stroke-linecap: round;
   transition: stroke-opacity 180ms var(--ease-out), stroke-width 180ms var(--ease-out);
 }
 
 .topo-flow-wire {
   fill: none;
-  stroke-dasharray: 6 10;
+  stroke-dasharray: 3 25;
   stroke-linecap: round;
-  animation: topo-dash var(--flow-speed, 1.8s) linear infinite;
+  animation: topo-dash var(--flow-speed, 1.9s) linear infinite;
   pointer-events: none;
 }
 
 .topo-prefix-wire {
   fill: none;
-  stroke-dasharray: 4 12;
+  stroke-dasharray: 2 26;
   stroke-linecap: round;
   animation: topo-dash 2.4s linear infinite;
   pointer-events: none;

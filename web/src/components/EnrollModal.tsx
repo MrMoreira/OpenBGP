@@ -164,6 +164,11 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
     appUrl: effectiveAppUrl,
     location: cleanLocation || undefined,
   });
+  const cliToken = token ?? "<TOKEN>";
+  const cliLocation = cleanLocation ? ` '${cleanLocation.replace(/'/g, "")}'` : "";
+  const openbgpLinkCmd = cleanLocation
+    ? `sudo openbgp link '${cliToken}' '${effectiveAppUrl}'${cliLocation}`
+    : `sudo openbgp link '${cliToken}'`;
 
   const needsToken = tab !== "template" && !token;
 
@@ -338,6 +343,23 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
             <p className="muted" style={{ fontSize: 12.5 }}>
               {tNodes("enroll_template_hint")}
             </p>
+            <div className="notice" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Icon name="terminal" size={16} />
+                <strong>{tNodes("enroll_cli_heading")}</strong>
+              </div>
+              <span style={{ fontSize: 12.5 }}>{tNodes("enroll_cli_desc")}</span>
+              <div style={{ ...LABEL_ROW_STYLE, marginTop: 2 }}>
+                <span className="label" style={LABEL_TEXT_STYLE}>
+                  {tNodes("enroll_cli_label")}
+                </span>
+                <span style={{ flexShrink: 0 }}>
+                  <CopyButton text={openbgpLinkCmd} />
+                </span>
+              </div>
+              <div className="code">{openbgpLinkCmd}</div>
+              <span className="hint">{tNodes("enroll_cli_switch_hint")}</span>
+            </div>
             <div style={LABEL_ROW_STYLE}>
               <span className="label" style={LABEL_TEXT_STYLE}>
                 {tNodes("enroll_script_url_label")}

@@ -114,6 +114,10 @@
     "enroll_waiting": "Aguardando a VPS se conectar...",
     "enroll_connected": "Nó {hostname} conectado!",
     "enroll_open_node": "Abrir nó",
+    "enroll_cli_heading": "Vincule depois com a CLI openbgp",
+    "enroll_cli_desc": "O cloud-init padrão pré-instala o BIRD 2, o agente e a CLI openbgp com a URL deste painel.",
+    "enroll_cli_label": "Comando para vincular",
+    "enroll_cli_switch_hint": "Dica: passe uma URL (sudo openbgp link <TOKEN> https://outro-painel.com) para trocar de painel depois sem reinstalar.",
     "delete_title": "Remover este nó?",
     "delete_body": "Isso exclui {hostname} junto com suas revisões BGP e autorizações de prefixo do painel.",
     "password_kept_hint": "Deixe em branco para manter a senha atual (ou digite uma nova)",
@@ -131,7 +135,16 @@
     "save_node_button": "Salvar nó",
     "node_details_saved": "Nome e localização do nó atualizados.",
     "dual_stack_prefixes_hint": "Aceita CIDRs públicos IPv4 e IPv6 (um por linha ou separados por vírgula). Deixe em branco para retirar todos os anúncios.",
-    "router_id_v4_hint": "Sempre um endereço IPv4 (exigido pelo BGP / BIRD 2 mesmo em sessões apenas IPv6)."
+    "router_id_v4_hint": "Sempre um endereço IPv4 (exigido pelo BGP / BIRD 2 mesmo em sessões apenas IPv6).",
+    "ip_mode_v4": "IPv4",
+    "ip_mode_v6": "IPv6",
+    "ip_mode_dual": "Dual-Stack",
+    "neighbor_ipv4_label": "IPv4 do Vizinho",
+    "neighbor_ipv6_label": "IPv6 do Vizinho",
+    "source_ipv4_label": "IPv4 de origem (opcional)",
+    "source_ipv6_label": "IPv6 de origem (opcional)",
+    "dual_stack_session_hint": "Cria sessões pareadas {name} (IPv4) e {name}_v6 (IPv6) no BIRD 2 compartilhando ASN, senha e opções.",
+    "rename_node_aria": "Renomear nó"
   },
   "prefixes": {
     "title": "Prefixos",

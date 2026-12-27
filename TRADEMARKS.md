@@ -6,7 +6,7 @@ The project maintainer reserves the following names and related logos as project
 
 ## ✅ You may, without asking
 
-- Use the names to make truthful, non-brand references to the project or maintainer ("built on OpenBGP", "compatible with OpenBGP", or crediting MrMoreira as a contributor).
+- Use the names to make truthful, non-brand references to the project or maintainer ("built on OpenBGP", "compatible with OpenBGP", or crediting MrMoreira as a contributor). When using the short name **OpenBGP**, linking to `https://github.com/MrMoreira/OpenBGP` (or writing **OpenBGP by MrMoreira** / **MrMoreira-OpenBGP**) is appreciated to avoid confusion with other similar projects, though not required.
 - Fork the code and distribute it under a **different name**.
 - Write articles, tutorials and talks about OpenBGP.
 
