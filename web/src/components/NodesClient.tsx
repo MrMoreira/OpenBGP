@@ -1,5 +1,6 @@
 "use client";
 
+import { useCountryName, usePlaces } from "./Location";
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { isAgentOutdated } from "@/lib/agent-version";
@@ -33,18 +34,26 @@ export default function NodesClient({ appUrl, nodes }: Props) {
 
   const allGroups = useMemo(() => groupNodesByLocation(nodes), [nodes]);
 
+  const tGeo = useTranslations("geo");
+  const countryName = useCountryName();
+  const places = usePlaces(nodes.map((node) => node.location));
+  const [geo, setGeo] = useState({ country: "", state: "", city: "" });
+  const geoLevels = ["country", "state", "city"] as const;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return nodes.filter((node) => {
       if (onlyAttention && !needsAttention(node)) return false;
       if (locationFilter !== "__all__" && node.location.trim() !== locationFilter) return false;
+      const place = places[node.location.trim()];
+      if (geoLevels.some((level) => geo[level] && place?.[level] !== geo[level])) return false;
       if (q) {
         const hay = `${node.hostname} ${node.location}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [nodes, query, locationFilter, onlyAttention]);
+  }, [nodes, query, locationFilter, onlyAttention, places, geo]);
 
   const grouped = useMemo(() => groupNodesByLocation(filtered), [filtered]);
 
@@ -73,6 +82,41 @@ export default function NodesClient({ appUrl, nodes }: Props) {
             {t("add_node")}
           </button>
         </div>
+      </div>
+      <div className="geo-picker" style={{ marginBottom: 14 }}>
+        {geoLevels.map((level, i) => {
+          const options = [
+            ...new Set(
+              Object.values(places)
+                .filter((p) => geoLevels.slice(0, i).every((up) => !geo[up] || p[up] === geo[up]))
+                .map((p) => p[level])
+                .filter(Boolean)
+            ),
+          ].sort();
+          const all = tGeo(level === "country" ? "all_countries" : level === "state" ? "all_states" : "all_cities");
+          return (
+            <select
+              key={level}
+              className="select"
+              aria-label={all}
+              value={geo[level]}
+              onChange={(e) =>
+                setGeo({
+                  country: "",
+                  state: "",
+                  city: "",
+                  ...Object.fromEntries(geoLevels.slice(0, i).map((up) => [up, geo[up]])),
+                  [level]: e.target.value,
+                })
+              }
+            >
+              <option value="">{all}</option>
+              {options.map((o) => (
+                <option key={o} value={o}>{level === "country" ? countryName(o) : o}</option>
+              ))}
+            </select>
+          );
+        })}
       </div>
 
       {nodes.length > 0 && (

@@ -20,6 +20,7 @@
 - Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`...). Sign off commits (`git commit -s`).
 - Tests for every new function. CI must pass (lint, tests, `check-languages`).
 - Prefer small PRs. Update `docs/` when behavior changes.
+- **Agent versioning:** whenever you change `server/agent/**` behavior, features, or fixes, always bump **both** `agentVersion` in `server/agent/cmd/openbgp-agent/main.go` **and** `LATEST_AGENT_VERSION` in `web/src/lib/agent-version.ts` to the same new semver version (e.g. `0.3.0` → `0.3.1` or `0.4.0`) so enrolled nodes display the subtle update indicator automatically.
 
 ## i18n
 - Language codes follow BCP 47 (`en`, `pt-BR`, `es`...).

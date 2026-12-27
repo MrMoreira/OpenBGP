@@ -1,6 +1,6 @@
 // Shared helpers for comparing reported VPS agent versions without extra polling.
 
-export const LATEST_AGENT_VERSION = (process.env.LATEST_AGENT_VERSION ?? "0.2.0")
+export const LATEST_AGENT_VERSION = (process.env.LATEST_AGENT_VERSION ?? "0.3.0")
   .trim()
   .replace(/^v/i, "");
 

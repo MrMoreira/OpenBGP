@@ -7,6 +7,7 @@ type Context = { params: Promise<{ id: string }> };
 const agentErrorCodes = new Set([
   "CONFIG_INVALID", "TEMPLATE_ERROR", "WRITE_FAILED", "BIRD_SYNTAX_ERROR",
   "BIRD_RELOAD_FAILED", "SESSION_DOWN", "BIRD_CONFIRM_FAILED", "APPLY_FAILED",
+  "DUMMY_IFACE_ERROR",
 ]);
 const AGENT_VERSION_RE = /^[A-Za-z0-9._+-]{1,32}$/;
 

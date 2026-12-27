@@ -37,7 +37,7 @@ const (
 )
 
 // Overridden at release build time via -ldflags "-X main.agentVersion=...".
-var agentVersion = "0.2.0"
+var agentVersion = "0.3.0"
 
 // Error codes reported to the panel. Keep in sync with errors.* in web/languages/en.json.
 const (
@@ -48,6 +48,7 @@ const (
 	codeBirdReloadFailed = "BIRD_RELOAD_FAILED"
 	codeSessionDown      = "SESSION_DOWN"
 	codeBirdConfirmError = "BIRD_CONFIRM_FAILED"
+	codeDummyIfaceError  = "DUMMY_IFACE_ERROR"
 	codeApplyFailed      = "APPLY_FAILED"
 )
 
@@ -82,8 +83,10 @@ type Desired struct {
 	Revision    int64     `json:"revision"`
 	ASN         uint32    `json:"asn"`
 	RouterID    string    `json:"router_id"`
-	Prefixes    []string  `json:"prefixes"`    // e.g. "8.8.8.0/24", "2606:4700::/48"
-	Communities []string  `json:"communities"` // e.g. "64515,100" or "65535:65281"
+	Prefixes         []string  `json:"prefixes"`                     // e.g. "8.8.8.0/24", "2606:4700::/48"
+	LoopbackIPs      []string  `json:"loopback_ips,omitempty"`       // optional /32 or /128 Anycast IPs for openbgp0
+	ManageDummyIface bool      `json:"manage_dummy_iface,omitempty"` // opt-in remote activation of openbgp0
+	Communities      []string  `json:"communities"`                  // e.g. "64515,100" or "65535:65281"
 	Sessions    []Session `json:"sessions"`
 }
 
@@ -107,6 +110,22 @@ define MY_ASN = {{.ASN}};
 router id {{.RouterID}};
 
 protocol device {}
+
+protocol kernel kernel_v4 {
+  learn;
+  ipv4 {
+    import all;
+    export none;
+  };
+}
+
+protocol kernel kernel_v6 {
+  learn;
+  ipv6 {
+    import all;
+    export none;
+  };
+}
 
 {{if .PrefixesV4}}
 protocol static static_v4 {
@@ -223,6 +242,8 @@ func main() {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("OPENBGP_METRICS_ENABLED")), "true") {
 		go startMetricsLoop(api, cred, metrics)
 	}
+	envManageDummy := os.Getenv("OPENBGP_MANAGE_DUMMY")
+	envDisableDummy := os.Getenv("OPENBGP_DISABLE_DUMMY")
 
 	var (
 		rev          int64
@@ -260,6 +281,23 @@ func main() {
 			log.Printf("apply rev %d failed: %s", d.Revision, code)
 			report(api, cred, d, "failed", code)
 			rev = d.Revision // don't loop on a bad revision; wait for a new one
+			lastReportAt = time.Now()
+			continue
+		}
+
+		dummyEnabled := resolveDummyIfaceEnabled(envManageDummy, envDisableDummy, d.ManageDummyIface)
+		dummyCtx, dummyCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		dummyErr := reconcileDummyInterface(dummyCtx, dummyEnabled, d.LoopbackIPs)
+		dummyCancel()
+		if dummyErr != nil {
+			code := codeDummyIfaceError
+			var ce *codedError
+			if errors.As(dummyErr, &ce) {
+				code = ce.Code
+			}
+			log.Printf("apply rev %d dummy interface failed: %s", d.Revision, code)
+			report(api, cred, d, "failed", code)
+			rev = d.Revision
 			lastReportAt = time.Now()
 			continue
 		}
@@ -391,6 +429,21 @@ func reportWithStates(api string, c *Credential, revision int64, status, code st
 	if resp, err := httpc.Do(req); err == nil {
 		resp.Body.Close()
 	}
+}
+
+func resolveDummyIfaceEnabled(envManage, envDisable string, desiredManage bool) bool {
+	disable := strings.TrimSpace(envDisable)
+	if strings.EqualFold(disable, "true") || disable == "1" {
+		return false
+	}
+	manage := strings.TrimSpace(envManage)
+	if strings.EqualFold(manage, "false") || manage == "0" {
+		return false
+	}
+	if strings.EqualFold(manage, "true") || manage == "1" {
+		return true
+	}
+	return desiredManage
 }
 
 func runCommandWithTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {

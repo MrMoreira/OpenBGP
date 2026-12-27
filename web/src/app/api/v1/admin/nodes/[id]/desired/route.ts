@@ -2,7 +2,7 @@ import { authenticatePanelRequest } from "@/lib/control-plane/auth";
 import { encryptJson } from "@/lib/control-plane/crypto";
 import { getDatabase } from "@/lib/control-plane/db";
 import { errorResponse, jsonResponse, readJson, validNodeId } from "@/lib/control-plane/http";
-import { parseDesired } from "@/lib/control-plane/validation";
+import { isHostCidrWithinPrefixes, parseDesired } from "@/lib/control-plane/validation";
 import { runPrefixMonitoring } from "@/lib/monitoring/worker";
 
 type Context = { params: Promise<{ id: string }> };
@@ -47,7 +47,11 @@ export async function PUT(request: Request, { params }: Context) {
         args: [id],
       });
       const allowed = new Set(authorized.rows.map((row) => String(row.prefix)));
-      if (desired.prefixes.some((prefix) => !allowed.has(prefix))) {
+      const allowedList = Array.from(allowed);
+      if (
+        desired.prefixes.some((prefix) => !allowed.has(prefix)) ||
+        (desired.loopback_ips ?? []).some((ip) => !isHostCidrWithinPrefixes(ip, allowedList))
+      ) {
         await tx.rollback();
         return errorResponse("PREFIX_NOT_AUTHORIZED", 403);
       }

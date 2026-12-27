@@ -1,5 +1,8 @@
 {
-  "_meta": { "name": "Português (Brasil)", "dir": "ltr" },
+  "_meta": {
+    "name": "Português (Brasil)",
+    "dir": "ltr"
+  },
   "app": {
     "name": "OpenBGP",
     "tagline": "Automação visual de BGP para seus servidores"
@@ -170,7 +173,22 @@
     "prefix_action_stop": "Parar",
     "prefix_toggle_need_session": "Adicione pelo menos uma sessão BGP (e Router ID) em Config BGP primeiro.",
     "prefix_announced_toast": "Anunciando {prefix} (rev {revision}).",
-    "prefix_withdrawn_toast": "Anúncio de {prefix} interrompido (rev {revision})."
+    "prefix_withdrawn_toast": "Anúncio de {prefix} interrompido (rev {revision}).",
+    "loopback_heading": "IPs de interface (openbgp0)",
+    "loopback_desc": "Atribua IPs públicos /32 IPv4 ou /128 IPv6 dos seus prefixos autorizados à interface dummy isolada openbgp0.",
+    "loopback_empty": "Nenhum IP de interface configurado ainda.",
+    "loopback_placeholder": "ex.: 198.51.100.10/32 ou 2001:470:1::1/128",
+    "loopback_add_button": "Adicionar IP",
+    "loopback_remove_aria": "Remover {ip}",
+    "loopback_optin_note": "Ative o openbgp0 diretamente por este painel sem precisar de SSH. Kill-switch local: OPENBGP_MANAGE_DUMMY=false na VPS. Gerencia apenas openbgp0 (nunca eth0 ou SSH).",
+    "loopback_state_enabled": "Ativado",
+    "loopback_state_disabled": "Desativado",
+    "loopback_action_enable": "Ativar openbgp0",
+    "loopback_action_disable": "Desativar",
+    "loopback_enabled_toast": "Interface openbgp0 ativada nesta VPS (rev {revision}).",
+    "loopback_disabled_toast": "Gerenciamento da openbgp0 desativado nesta VPS (rev {revision}).",
+    "loopback_added_toast": "Adicionado {ip} em openbgp0 (rev {revision}).",
+    "loopback_removed_toast": "IP removido de openbgp0 (rev {revision})."
   },
   "prefixes": {
     "title": "Prefixos",
@@ -387,7 +405,7 @@
     "status_failed": "Falhou",
     "sessions_heading": "Sessões BGP Reportadas",
     "no_sessions": "Nenhuma sessão BGP reportada pelo agente ainda.",
-    "session_established": "Established",
+    "session_established": "Estabelecida",
     "session_not_established": "Inativa",
     "prefix_auth_heading": "Autorização de Prefixo",
     "prefix_request_heading": "Solicitar Autorização de Prefixo",
@@ -450,7 +468,10 @@
     "role_ibgp": "iBGP",
     "tooltip_sessions": "{up}/{total} sessões BGP estabelecidas",
     "empty_region": "Nenhum nó com código de PoP correspondente nesta região.",
-    "globe_hint": "Arraste para girar · Passe o mouse para pausar"
+    "globe_hint": "Arraste para girar · Passe o mouse para pausar",
+    "zoom_in": "Aproximar",
+    "zoom_out": "Afastar",
+    "zoom_reset": "Redefinir visão"
   },
   "topology": {
     "title": "Topologia de Rotas e Egresso",
@@ -518,6 +539,7 @@
     "SESSION_DOWN": "A sessão BGP não chegou ao estado Established.",
     "BIRD_CONFIRM_FAILED": "Não foi possível confirmar a nova configuração.",
     "APPLY_FAILED": "A configuração não foi aplicada.",
+    "DUMMY_IFACE_ERROR": "Não foi possível atualizar a interface dummy openbgp0 na VPS.",
     "UNAUTHORIZED": "Você precisa entrar para executar esta ação.",
     "FORBIDDEN": "Você não tem permissão para esta ação.",
     "INVALID_REQUEST": "A requisição enviada é inválida.",
@@ -534,5 +556,19 @@
     "PREFIX_STILL_CONFIGURED": "Este prefixo ainda está presente na configuração desejada ativa do nó.",
     "INVALID_DESIRED_STATE": "Um ou mais campos BGP são inválidos (verifique ASN, prefixo público e vizinho).",
     "SERVICE_UNAVAILABLE": "Serviço temporariamente indisponível. Verifique o banco de dados e a chave de criptografia."
+  },
+  "geo": {
+    "country": "País",
+    "state": "Estado",
+    "city": "Cidade ou CEP",
+    "all_countries": "Todos os países",
+    "all_states": "Todos os estados",
+    "all_cities": "Todas as cidades",
+    "loading": "Carregando cidades…",
+    "pick_hint": "Escolha país e estado para listar as cidades, ou digite o nome de uma.",
+    "nearest": "Aeroporto mais próximo: {km} km",
+    "cep_missing": "CEP não encontrado.",
+    "change": "Alterar",
+    "close": "Fechar"
   }
 }

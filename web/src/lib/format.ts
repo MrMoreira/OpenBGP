@@ -71,3 +71,9 @@ export function groupNodesByLocation(nodes: NodeItem[]): Array<{ key: string; it
     .sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)))
     .map((key) => ({ key, items: buckets.get(key) ?? [] }));
 }
+
+// "São Paulo, São Paulo, BR · GRU" -> "São Paulo · GRU" for tight spaces.
+export function shortLocation(location: string): string {
+  const [place, code] = location.split("·").map((v) => v.trim());
+  return [place?.split(",")[0], code].filter(Boolean).join(" · ");
+}

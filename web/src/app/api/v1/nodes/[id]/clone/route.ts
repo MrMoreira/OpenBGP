@@ -2,7 +2,7 @@ import { authenticatePanelRequest } from "@/lib/control-plane/auth";
 import { decryptJson, encryptJson } from "@/lib/control-plane/crypto";
 import { getDatabase } from "@/lib/control-plane/db";
 import { errorResponse, jsonResponse, readJson, validNodeId } from "@/lib/control-plane/http";
-import { type DesiredInput, isValidIpv4 } from "@/lib/control-plane/validation";
+import { type DesiredInput, isHostCidrWithinPrefixes, isValidIpv4 } from "@/lib/control-plane/validation";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -95,6 +95,12 @@ export async function POST(request: Request, { params }: Context) {
       const sourcePrefixes = Array.isArray(sourceDesired.prefixes) ? sourceDesired.prefixes : [];
       const copiedPrefixes = sourcePrefixes.filter((prefix) => targetAllowed.has(prefix));
       const skippedPrefixes = sourcePrefixes.filter((prefix) => !targetAllowed.has(prefix));
+      const sourceLoopbacks = Array.isArray(sourceDesired.loopback_ips)
+        ? sourceDesired.loopback_ips
+        : [];
+      const copiedLoopbacks = sourceLoopbacks.filter((ip) =>
+        isHostCidrWithinPrefixes(ip, copiedPrefixes)
+      );
 
       const targetRouterId = explicitRouterId ?? (keepRouterIdRaw ? sourceDesired.router_id : "");
 
@@ -109,6 +115,8 @@ export async function POST(request: Request, { params }: Context) {
         asn: sourceDesired.asn,
         router_id: targetRouterId,
         prefixes: copiedPrefixes,
+        ...(copiedLoopbacks.length > 0 ? { loopback_ips: copiedLoopbacks } : {}),
+        ...(sourceDesired.manage_dummy_iface === true ? { manage_dummy_iface: true } : {}),
         communities: Array.isArray(sourceDesired.communities) ? [...sourceDesired.communities] : [],
         sessions: Array.isArray(sourceDesired.sessions)
           ? sourceDesired.sessions.map((session) => ({ ...session }))

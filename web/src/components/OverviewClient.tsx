@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { isOnline, needsAttention, sessionsUp } from "@/lib/format";
-import type { NodeItem } from "@/lib/panel-types";
+import type { AuthorizedPrefix, NodeItem } from "@/lib/panel-types";
 import EnrollModal from "./EnrollModal";
 import NodeCard from "./NodeCard";
 import RouteTopologyMap from "./RouteTopologyMap";
@@ -16,6 +16,7 @@ type Props = {
   appUrl: string;
   isAdmin: boolean;
   nodes: NodeItem[];
+  authorizedPrefixes: AuthorizedPrefix[];
   authorizedPrefixCount: number;
   pendingRequestCount: number;
   monitorAttentionCount: number;
@@ -26,6 +27,7 @@ export default function OverviewClient({
   appUrl,
   isAdmin,
   nodes,
+  authorizedPrefixes,
   authorizedPrefixCount,
   pendingRequestCount,
   monitorAttentionCount,
@@ -134,7 +136,14 @@ export default function OverviewClient({
         <>
           <div className="stack-lg" style={{ marginTop: 22 }}>
             <WorldNetworkMap nodes={nodes} />
-            <RouteTopologyMap nodes={nodes} interactive />
+            <RouteTopologyMap
+              nodes={nodes}
+              prefixes={[...new Set(authorizedPrefixes.map((p) => p.prefix))].map((prefix) => ({
+                prefix,
+                nodeIds: authorizedPrefixes.filter((p) => p.prefix === prefix).map((p) => p.node_id),
+              }))}
+              interactive
+            />
           </div>
 
           {alertNodes.length > 0 && (

@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isAgentOutdated } from "@/lib/agent-version";
+import { isAgentOutdated, LATEST_AGENT_VERSION } from "@/lib/agent-version";
 
 test("isAgentOutdated compares semver cleanly and treats empty/legacy as outdated", () => {
+  assert.equal(LATEST_AGENT_VERSION, "0.3.0");
+  assert.equal(isAgentOutdated("0.2.0", LATEST_AGENT_VERSION), true);
+  assert.equal(isAgentOutdated("0.3.0", LATEST_AGENT_VERSION), false);
   assert.equal(isAgentOutdated("", "0.2.0"), true);
   assert.equal(isAgentOutdated(null, "0.2.0"), true);
   assert.equal(isAgentOutdated(undefined, "0.2.0"), true);

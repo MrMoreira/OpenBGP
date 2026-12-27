@@ -2,17 +2,19 @@
 
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { isOnline } from "@/lib/format";
+import { isOnline, shortLocation } from "@/lib/format";
 import type { NodeItem } from "@/lib/panel-types";
 
 export type IpFamily = "v4" | "v6";
 
+/** A prefix pill in the left column and the node IDs that announce it. */
 export type TopologyPrefix = {
   prefix: string;
   nodeIds: string[];
   family?: IpFamily;
 };
 
+/** A single BGP session edge between a VPS node and an upstream peer. */
 export type TopologyPeer = {
   key: string;
   name: string;
@@ -22,8 +24,24 @@ export type TopologyPeer = {
   family?: IpFamily;
   roleLabel?: string;
   provider?: string;
-  /** Optional relative traffic share (0..1) to scale stroke width and flow speed. */
+  /** Optional relative traffic share (0..1) used to scale wire width and flow speed. */
   trafficShare?: number;
+};
+
+/** Internal representation of a deduplicated upstream card in the right column. */
+type GroupedPeer = {
+  key: string;
+  title: string;
+  subtitle?: string;
+  families: IpFamily[];
+  state: "established" | "down" | "pending";
+  links: Array<{
+    key: string;
+    nodeId: string;
+    state: "established" | "down" | "pending";
+    trafficShare: number;
+  }>;
+  establishedCount: number;
 };
 
 type Props = {
@@ -39,22 +57,24 @@ type Props = {
 
 type Positioned = { x: number; y: number; h: number };
 
-const SVG_W = 920;
-const COL_W = 228;
-const PREFIX_X = 16;
-const NODE_X = 346;
-const PEER_X = 676;
+const SVG_W = 992;
+const COL_W = 264;
+const PREFIX_X = 8;
+const NODE_X = 364;
+const PEER_X = 720;
 const TOP_PAD = 42;
 const BOTTOM_PAD = 24;
 const ITEM_GAP = 14;
 const PREFIX_H = 44;
 const NODE_H = 64;
-const PEER_H = 52;
+const PEER_H = 54;
 
+/** Truncates long text with an ellipsis so SVG labels never overflow their card. */
 function trunc(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+/** Detects whether a CIDR or IP string is IPv4 or IPv6. */
 function detectFamily(value: string | undefined): IpFamily | undefined {
   if (!value) return undefined;
   if (value.includes(":")) return "v6";
@@ -62,6 +82,109 @@ function detectFamily(value: string | undefined): IpFamily | undefined {
   return undefined;
 }
 
+/** Strips the paired Dual-Stack "_v6" suffix so "upstream1" and "upstream1_v6" share one key. */
+function stripV6Suffix(name: string): string {
+  return name.endsWith("_v6") && name.length > 3 ? name.slice(0, -3) : name;
+}
+
+/** Extracts an ASN token like "AS64515" from a peer subtitle when present. */
+function extractAsn(subtitle: string | undefined): string | undefined {
+  const match = subtitle?.match(/\bAS\d+\b/i);
+  return match ? match[0].toUpperCase() : undefined;
+}
+
+/** Picks the card-level status color from its merged BGP session states. */
+function combineStates(states: Array<"established" | "down" | "pending">): "established" | "down" | "pending" {
+  if (states.some((s) => s === "down")) return "down";
+  if (states.length > 0 && states.every((s) => s === "established")) return "established";
+  return "pending";
+}
+
+/**
+ * Deduplicates upstream peers into clean cards:
+ * 1. Dual-Stack pairs (<base> + <base>_v6) collapse into one card showing both v4 and v6 badges.
+ * 2. Multiple nodes sharing the same provider label or ASN merge into one shared card so wires
+ *    from every connected VPS node converge smoothly into it.
+ */
+function groupPeers(peers: TopologyPeer[]): GroupedPeer[] {
+  const buckets = new Map<
+    string,
+    {
+      title: string;
+      asn?: string;
+      roleLabel?: string;
+      subtitles: string[];
+      families: Set<IpFamily>;
+      links: GroupedPeer["links"];
+    }
+  >();
+
+  for (const peer of peers) {
+    const baseName = stripV6Suffix(peer.name);
+    const asn = extractAsn(peer.subtitle);
+    const providerKey = peer.provider?.trim().toLowerCase();
+    // Prefer provider name, then ASN, then node-scoped base session name as the merge key.
+    const groupKey = providerKey
+      ? `provider:${providerKey}`
+      : asn
+        ? `asn:${asn}`
+        : `session:${peer.nodeId}:${baseName.toLowerCase()}`;
+
+    const fam = peer.family ?? detectFamily(peer.subtitle) ?? (peer.name.endsWith("_v6") ? "v6" : undefined);
+    const existing = buckets.get(groupKey);
+    const link = {
+      key: peer.key,
+      nodeId: peer.nodeId,
+      state: peer.state,
+      trafficShare: Math.min(1, Math.max(0, peer.trafficShare ?? 0.35)),
+    };
+
+    if (!existing) {
+      buckets.set(groupKey, {
+        title: peer.provider?.trim() || baseName,
+        asn,
+        roleLabel: peer.roleLabel,
+        subtitles: peer.subtitle ? [peer.subtitle] : [],
+        families: fam ? new Set([fam]) : new Set(),
+        links: [link],
+      });
+      continue;
+    }
+
+    if (fam) existing.families.add(fam);
+    if (!existing.roleLabel && peer.roleLabel) existing.roleLabel = peer.roleLabel;
+    if (!existing.asn && asn) existing.asn = asn;
+    if (peer.subtitle && !existing.subtitles.includes(peer.subtitle)) {
+      existing.subtitles.push(peer.subtitle);
+    }
+    existing.links.push(link);
+  }
+
+  return Array.from(buckets.entries()).map(([key, bucket]) => {
+    // Sort family badges consistently as ["v4", "v6"].
+    const families: IpFamily[] = [];
+    if (bucket.families.has("v4")) families.push("v4");
+    if (bucket.families.has("v6")) families.push("v6");
+
+    const subtitleParts: string[] = [];
+    if (bucket.roleLabel) subtitleParts.push(bucket.roleLabel);
+    if (bucket.asn) subtitleParts.push(bucket.asn);
+    else if (bucket.subtitles.length === 1) subtitleParts.push(bucket.subtitles[0]);
+
+    const establishedCount = bucket.links.filter((l) => l.state === "established").length;
+    return {
+      key,
+      title: bucket.title,
+      subtitle: subtitleParts.join(" · ") || undefined,
+      families,
+      state: combineStates(bucket.links.map((l) => l.state)),
+      links: bucket.links,
+      establishedCount,
+    };
+  });
+}
+
+/** Vertically centers a column of equal-height cards inside the SVG viewBox. */
 function layoutColumn(count: number, itemH: number, totalH: number): Positioned[] {
   if (count === 0) return [];
   const used = count * itemH + (count - 1) * ITEM_GAP;
@@ -73,20 +196,24 @@ function layoutColumn(count: number, itemH: number, totalH: number): Positioned[
   }));
 }
 
+/** Builds a smooth horizontal cubic bezier curve between two connection points. */
 function curvePath(x1: number, y1: number, x2: number, y2: number): string {
   const dx = Math.max(48, (x2 - x1) * 0.52);
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
+/** Maps a BGP session state to the theme's semantic CSS color variable. */
 function stateColor(state: "established" | "down" | "pending"): string {
   if (state === "established") return "var(--ok)";
   if (state === "down") return "var(--bad)";
   return "var(--warn)";
 }
 
-// Sleek SVG topology diagram showing Announced Prefixes -> VPS Nodes (location + ASN) -> Upstream Gateways.
-// Features subtle GPU-friendly animated flow along active Established paths (respecting prefers-reduced-motion)
-// and clean IPv4/IPv6 family badges. Automatically adapts to dark/light CSS variables.
+/**
+ * SVG route & egress topology diagram:
+ * Announced Prefixes -> VPS Nodes (location + ASN) -> Upstream Gateways.
+ * Deduplicates Dual-Stack pairs and shared upstream providers/ASNs automatically.
+ */
 export default function RouteTopologyMap({
   nodes,
   prefixes = [],
@@ -101,18 +228,21 @@ export default function RouteTopologyMap({
   const t = useTranslations("topology");
   const tDash = useTranslations("dashboard");
 
-  // Derive peers automatically from node.sessions when explicit peers are not provided.
+  // Derive peers from live reported node sessions when detailed desired sessions are not provided.
   const derivedPeers: TopologyPeer[] =
     peers ??
     nodes.flatMap((node) =>
       node.sessions.map((s) => ({
         key: `${node.id}:${s.name}`,
         name: s.name,
-        subtitle: node.location.trim() || undefined,
+        subtitle: shortLocation(node.location) || undefined,
         nodeId: node.id,
         state: s.code === "SESSION_ESTABLISHED" ? "established" : "down",
       }))
     );
+
+  // Merge Dual-Stack pairs and shared providers/ASNs into single clean upstream cards.
+  const groupedPeers = groupPeers(derivedPeers);
 
   // Track which nodes have at least one established upstream session for prefix flow animation.
   const nodeHasEstablished = new Set<string>();
@@ -134,14 +264,14 @@ export default function RouteTopologyMap({
   const maxColH = Math.max(
     prefixes.length * (PREFIX_H + ITEM_GAP) - ITEM_GAP,
     nodes.length * (NODE_H + ITEM_GAP) - ITEM_GAP,
-    derivedPeers.length * (PEER_H + ITEM_GAP) - ITEM_GAP,
+    groupedPeers.length * (PEER_H + ITEM_GAP) - ITEM_GAP,
     110
   );
   const svgH = Math.max(180, TOP_PAD + maxColH + BOTTOM_PAD);
 
   const prefixPos = layoutColumn(prefixes.length, PREFIX_H, svgH);
   const nodePos = layoutColumn(nodes.length, NODE_H, svgH);
-  const peerPos = layoutColumn(derivedPeers.length, PEER_H, svgH);
+  const peerPos = layoutColumn(groupedPeers.length, PEER_H, svgH);
 
   const nodeCenterY = new Map<string, number>();
   nodes.forEach((n, idx) => {
@@ -219,10 +349,11 @@ export default function RouteTopologyMap({
             {t("col_upstreams")}
           </text>
 
-          {/* Connections: Prefixes -> Nodes */}
+          {/* Connections: Prefixes -> Nodes (only nodes that announce each prefix) */}
           {prefixes.map((item, pIdx) => {
             const y1 = prefixPos[pIdx].y + PREFIX_H / 2;
-            return item.nodeIds.map((nodeId) => {
+            const uniqueNodeIds = Array.from(new Set(item.nodeIds));
+            return uniqueNodeIds.map((nodeId) => {
               const y2 = nodeCenterY.get(nodeId);
               if (y2 === undefined) return null;
               const d = curvePath(PREFIX_X + COL_W, y1, NODE_X, y2);
@@ -250,43 +381,57 @@ export default function RouteTopologyMap({
             });
           })}
 
-          {/* Connections: Nodes -> Upstream Gateways */}
-          {derivedPeers.map((peer, sIdx) => {
-            const y1 = nodeCenterY.get(peer.nodeId);
-            if (y1 === undefined) return null;
-            const y2 = peerPos[sIdx].y + PEER_H / 2;
-            const d = curvePath(NODE_X + COL_W, y1, PEER_X, y2);
-            const stroke = stateColor(peer.state);
-            const share = Math.min(1, Math.max(0, peer.trafficShare ?? 0.35));
-            const baseWidth = peer.state === "established" ? 1.5 + share * 0.8 : 1.4;
-            const pulseWidth = peer.state === "established" ? 2.4 + share * 1.1 : 1.4;
-            const flowSpeed = `${(2.2 - share * 0.9).toFixed(2)}s`;
+          {/* Connections: Nodes -> Grouped Upstream Cards (one wire per node-to-card pair) */}
+          {groupedPeers.map((group, gIdx) => {
+            const y2 = peerPos[gIdx].y + PEER_H / 2;
+            // Deduplicate parallel wires from the same node into the same card (e.g. Dual-Stack).
+            const perNode = new Map<string, { states: Array<"established" | "down" | "pending">; share: number }>();
+            for (const link of group.links) {
+              const entry = perNode.get(link.nodeId);
+              if (!entry) {
+                perNode.set(link.nodeId, { states: [link.state], share: link.trafficShare });
+              } else {
+                entry.states.push(link.state);
+                entry.share = Math.max(entry.share, link.trafficShare);
+              }
+            }
 
-            return (
-              <g key={`s-${peer.key}`}>
-                <path
-                  d={d}
-                  className="topo-wire-base"
-                  stroke={stroke}
-                  strokeWidth={baseWidth}
-                  strokeOpacity={peer.state === "established" ? 0.24 : 0.42}
-                  strokeDasharray={peer.state === "established" ? undefined : "3 5"}
-                />
-                {peer.state === "established" && (
+            return Array.from(perNode.entries()).map(([nodeId, info]) => {
+              const y1 = nodeCenterY.get(nodeId);
+              if (y1 === undefined) return null;
+              const wireState = combineStates(info.states);
+              const d = curvePath(NODE_X + COL_W, y1, PEER_X, y2);
+              const stroke = stateColor(wireState);
+              const baseWidth = wireState === "established" ? 1.5 + info.share * 0.8 : 1.4;
+              const pulseWidth = wireState === "established" ? 2.4 + info.share * 1.1 : 1.4;
+              const flowSpeed = `${(2.2 - info.share * 0.9).toFixed(2)}s`;
+
+              return (
+                <g key={`wire-${group.key}-${nodeId}`}>
                   <path
                     d={d}
-                    className="topo-flow-wire"
+                    className="topo-wire-base"
                     stroke={stroke}
-                    strokeWidth={pulseWidth}
-                    strokeOpacity={0.95}
-                    style={{ ["--flow-speed" as string]: flowSpeed }}
+                    strokeWidth={baseWidth}
+                    strokeOpacity={wireState === "established" ? 0.24 : 0.42}
+                    strokeDasharray={wireState === "established" ? undefined : "3 5"}
                   />
-                )}
-              </g>
-            );
+                  {wireState === "established" && (
+                    <path
+                      d={d}
+                      className="topo-flow-wire"
+                      stroke={stroke}
+                      strokeWidth={pulseWidth}
+                      strokeOpacity={0.95}
+                      style={{ ["--flow-speed" as string]: flowSpeed }}
+                    />
+                  )}
+                </g>
+              );
+            });
           })}
 
-          {/* Left column: Prefixes (or subtle placeholder) */}
+          {/* Left column: Announced Prefixes */}
           {prefixes.length === 0 ? (
             <g>
               <rect
@@ -331,12 +476,12 @@ export default function RouteTopologyMap({
                   <text
                     x={PREFIX_X + 26}
                     y={pos.y + PREFIX_H / 2 + 4}
-                    fontSize={12}
+                    fontSize={Math.min(12, (COL_W - (fam ? 68 : 36)) / (item.prefix.length * 0.61))}
                     fontWeight={600}
                     fill="var(--text)"
                     style={{ fontFamily: "var(--mono)" }}
                   >
-                    {trunc(item.prefix, fam ? 18 : 22)}
+                    {item.prefix}
                   </text>
                   {fam && (
                     <g>
@@ -378,7 +523,7 @@ export default function RouteTopologyMap({
                 : online
                   ? "var(--line-strong)"
                   : "var(--line)";
-            const metaParts: string[] = [node.location.trim() || tDash("unassigned_location")];
+            const metaParts: string[] = [shortLocation(node.location) || tDash("unassigned_location")];
             if (asn) metaParts.push(`AS${asn}`);
             if (isAnycast) metaParts.push(t("anycast_badge"));
 
@@ -423,14 +568,14 @@ export default function RouteTopologyMap({
                   fill="var(--text-2)"
                   style={{ fontFamily: "var(--mono)" }}
                 >
-                  {trunc(metaParts.join(" · "), 28)}
+                  {trunc(metaParts.join(" · "), 34)}
                 </text>
               </g>
             );
           })}
 
-          {/* Right column: Upstream Gateways / Peers */}
-          {derivedPeers.length === 0 ? (
+          {/* Right column: Deduplicated Upstream Gateways / Peers */}
+          {groupedPeers.length === 0 ? (
             <g>
               <rect
                 x={PEER_X}
@@ -453,12 +598,18 @@ export default function RouteTopologyMap({
               </text>
             </g>
           ) : (
-            derivedPeers.map((peer, idx) => {
+            groupedPeers.map((group, idx) => {
               const pos = peerPos[idx];
-              const color = stateColor(peer.state);
-              const fam = peer.family ?? detectFamily(peer.subtitle);
+              const color = stateColor(group.state);
+              const badgeSpace = group.families.length * 28;
+              const subParts = [group.subtitle];
+              if (group.links.length > 1) {
+                subParts.push(`${group.establishedCount}/${group.links.length}`);
+              }
+              const subText = subParts.filter(Boolean).join(" · ");
+
               return (
-                <g key={peer.key} className="topo-interactive">
+                <g key={group.key} className="topo-interactive">
                   <rect
                     x={PEER_X}
                     y={pos.y}
@@ -473,57 +624,59 @@ export default function RouteTopologyMap({
                   />
                   <circle
                     cx={PEER_X + 15}
-                    cy={pos.y + (peer.subtitle ? 20 : 26)}
+                    cy={pos.y + (subText ? 21 : 27)}
                     r={4}
                     fill={color}
                   />
                   <text
                     x={PEER_X + 26}
-                    y={pos.y + (peer.subtitle || peer.provider || peer.roleLabel ? 24 : 30)}
+                    y={pos.y + (subText ? 25 : 31)}
                     fontSize={12.5}
                     fontWeight={600}
                     fill="var(--text)"
                     style={{ fontFamily: "var(--mono)" }}
                   >
-                    {trunc(peer.provider || peer.name, fam ? 17 : 21)}
+                    {trunc(group.title, badgeSpace >= 56 ? 14 : badgeSpace > 0 ? 17 : 21)}
                   </text>
-                  {(peer.roleLabel || peer.subtitle) && (
+                  {subText && (
                     <text
                       x={PEER_X + 26}
-                      y={pos.y + 40}
-                      fontSize={10.5}
+                      y={pos.y + 41}
+                      fontSize={Math.min(10.5, (COL_W - 36) / (subText.length * 0.61))}
                       fill="var(--text-2)"
                       style={{ fontFamily: "var(--mono)" }}
                     >
-                      {trunc(
-                        [peer.roleLabel, peer.subtitle].filter(Boolean).join(" · "),
-                        26
-                      )}
+                      {subText}
                     </text>
                   )}
-                  {fam && (
-                    <g>
-                      <rect
-                        x={PEER_X + COL_W - 34}
-                        y={pos.y + 11}
-                        width={24}
-                        height={18}
-                        rx={5}
-                        fill={peer.state === "established" ? "var(--ok-soft)" : "var(--surface-3)"}
-                      />
-                      <text
-                        x={PEER_X + COL_W - 22}
-                        y={pos.y + 24}
-                        textAnchor="middle"
-                        fontSize={10}
-                        fontWeight={700}
-                        fill={peer.state === "established" ? "var(--ok)" : "var(--text-2)"}
-                        style={{ fontFamily: "var(--mono)" }}
-                      >
-                        {fam === "v6" ? t("family_v6") : t("family_v4")}
-                      </text>
-                    </g>
-                  )}
+                  {/* Render one badge per address family (supports Dual-Stack v4 + v6 together) */}
+                  {group.families.map((fam, fIdx) => {
+                    const offsetFromRight = 10 + (group.families.length - 1 - fIdx) * 28;
+                    const badgeX = PEER_X + COL_W - 24 - offsetFromRight;
+                    return (
+                      <g key={fam}>
+                        <rect
+                          x={badgeX}
+                          y={pos.y + 12}
+                          width={24}
+                          height={18}
+                          rx={5}
+                          fill={group.state === "established" ? "var(--ok-soft)" : "var(--surface-3)"}
+                        />
+                        <text
+                          x={badgeX + 12}
+                          y={pos.y + 25}
+                          textAnchor="middle"
+                          fontSize={10}
+                          fontWeight={700}
+                          fill={group.state === "established" ? "var(--ok)" : "var(--text-2)"}
+                          style={{ fontFamily: "var(--mono)" }}
+                        >
+                          {fam === "v6" ? t("family_v6") : t("family_v4")}
+                        </text>
+                      </g>
+                    );
+                  })}
                 </g>
               );
             })

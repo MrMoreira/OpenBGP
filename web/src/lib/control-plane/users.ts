@@ -30,6 +30,7 @@ export function isValidPassword(value: unknown): value is string {
 // Validates optional VPS location label (e.g. "us-east", "gru-1", "fra-2").
 export function isValidLocation(value: unknown): value is string {
   if (typeof value !== "string") return false;
-  if (value.length > 64) return false;
-  return /^[A-Za-z0-9 ._-]*$/.test(value);
+  if (value.length > 100) return false;
+  // Letters of any alphabet and commas, so "City, State, CC" is accepted.
+  return /^[\p{L}\p{M}0-9 ._,·-]*$/u.test(value);
 }

@@ -25,6 +25,7 @@ export default async function OverviewPage() {
       appUrl={appUrl}
       isAdmin={user.role === "admin"}
       nodes={nodes}
+      authorizedPrefixes={prefixes}
       authorizedPrefixCount={prefixes.length}
       pendingRequestCount={pendingCount}
       monitorAttentionCount={monitorAttentionCount}

@@ -1,5 +1,8 @@
 {
-  "_meta": { "name": "English", "dir": "ltr" },
+  "_meta": {
+    "name": "English",
+    "dir": "ltr"
+  },
   "app": {
     "name": "OpenBGP",
     "tagline": "Visual BGP automation for your servers"
@@ -170,7 +173,22 @@
     "prefix_action_stop": "Stop",
     "prefix_toggle_need_session": "Add at least one BGP session (and Router ID) in BGP Config first.",
     "prefix_announced_toast": "Announcing {prefix} (rev {revision}).",
-    "prefix_withdrawn_toast": "Stopped announcing {prefix} (rev {revision})."
+    "prefix_withdrawn_toast": "Stopped announcing {prefix} (rev {revision}).",
+    "loopback_heading": "Interface IPs (openbgp0)",
+    "loopback_desc": "Assign public /32 IPv4 or /128 IPv6 host IPs from your authorized prefixes to the isolated openbgp0 dummy interface.",
+    "loopback_empty": "No interface IPs configured yet.",
+    "loopback_placeholder": "e.g. 198.51.100.10/32 or 2001:470:1::1/128",
+    "loopback_add_button": "Add IP",
+    "loopback_remove_aria": "Remove {ip}",
+    "loopback_optin_note": "Toggle openbgp0 ON directly from this panel with zero SSH required. Local kill-switch: OPENBGP_MANAGE_DUMMY=false on the VPS. Manages only openbgp0 (never eth0 or SSH).",
+    "loopback_state_enabled": "Enabled",
+    "loopback_state_disabled": "Disabled",
+    "loopback_action_enable": "Enable openbgp0",
+    "loopback_action_disable": "Disable",
+    "loopback_enabled_toast": "Enabled openbgp0 on this VPS (rev {revision}).",
+    "loopback_disabled_toast": "Disabled openbgp0 management on this VPS (rev {revision}).",
+    "loopback_added_toast": "Added {ip} to openbgp0 (rev {revision}).",
+    "loopback_removed_toast": "Removed IP from openbgp0 (rev {revision})."
   },
   "prefixes": {
     "title": "Prefixes",
@@ -450,7 +468,10 @@
     "role_ibgp": "iBGP",
     "tooltip_sessions": "{up}/{total} BGP sessions established",
     "empty_region": "No enrolled nodes with matching PoP location codes in this region.",
-    "globe_hint": "Drag to rotate · Hover to pause"
+    "globe_hint": "Drag to rotate · Hover to pause",
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "zoom_reset": "Reset view"
   },
   "topology": {
     "title": "Route & Egress Topology",
@@ -518,6 +539,7 @@
     "SESSION_DOWN": "The BGP session did not reach the Established state.",
     "BIRD_CONFIRM_FAILED": "The new configuration could not be confirmed.",
     "APPLY_FAILED": "The configuration could not be applied.",
+    "DUMMY_IFACE_ERROR": "The openbgp0 dummy interface could not be updated on the VPS.",
     "UNAUTHORIZED": "You must sign in to perform this action.",
     "FORBIDDEN": "You do not have permission for this action.",
     "INVALID_REQUEST": "The submitted request is invalid.",
@@ -534,5 +556,19 @@
     "PREFIX_STILL_CONFIGURED": "This prefix is still present in the node's active desired configuration.",
     "INVALID_DESIRED_STATE": "One or more BGP fields are invalid (check ASN, public prefix, and neighbor).",
     "SERVICE_UNAVAILABLE": "Service temporarily unavailable. Check database and encryption configuration."
+  },
+  "geo": {
+    "country": "Country",
+    "state": "State",
+    "city": "City or CEP",
+    "all_countries": "All countries",
+    "all_states": "All states",
+    "all_cities": "All cities",
+    "loading": "Loading cities…",
+    "pick_hint": "Choose a country and state to list cities, or type a city name.",
+    "nearest": "Nearest airport: {km} km",
+    "cep_missing": "CEP not found.",
+    "change": "Change",
+    "close": "Close"
   }
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { LocationPicker } from "./Location";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -26,6 +27,11 @@ type SessionRole =
   | "route_server"
   | "ibgp_mesh"
   | "route_reflector";
+
+type RawNodeConfig = NodeConfig & {
+  loopback_ips?: string[];
+  manage_dummy_iface?: boolean;
+};
 
 type RawConfigSession = NodeConfig["sessions"][number] & {
   role?: string;
@@ -71,6 +77,18 @@ function makeSessionDraftId(): string {
 
 function isIpv6Address(ip: string): boolean {
   return ip.trim().includes(":");
+}
+
+// Strips trailing /32 or /128 for cleaner display on Interface IP chips.
+function formatHostDisplay(cidr: string): string {
+  return cidr.replace(/\/(?:32|128)$/, "");
+}
+
+// Auto-appends /32 (IPv4) or /128 (IPv6) when the user enters a bare host address.
+function normalizeHostInput(raw: string): string {
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.includes("/")) return cleaned;
+  return isIpv6Address(cleaned) ? `${cleaned}/128` : `${cleaned}/32`;
 }
 
 // Collapses paired <base> (IPv4) + <base>_v6 (IPv6) sessions with matching options
@@ -216,6 +234,16 @@ export default function NodeDetailClient({
   const [prefixInput, setPrefixInput] = useState("");
   const [prefixBusy, setPrefixBusy] = useState(false);
   const [togglingPrefix, setTogglingPrefix] = useState<string | null>(null);
+  const [loopbackIps, setLoopbackIps] = useState<string[]>(() =>
+    Array.isArray((config as RawNodeConfig | null)?.loopback_ips)
+      ? ((config as RawNodeConfig).loopback_ips ?? [])
+      : []
+  );
+  const [manageDummyIface, setManageDummyIface] = useState<boolean>(
+    () => Boolean((config as RawNodeConfig | null)?.manage_dummy_iface)
+  );
+  const [loopbackInput, setLoopbackInput] = useState("");
+  const [loopbackBusy, setLoopbackBusy] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -398,6 +426,8 @@ export default function NodeDetailClient({
       router_id: routerId.trim(),
       prefixes: splitLinesOrCommas(prefixesText),
       communities: splitCommunityLines(communitiesText),
+      ...(manageDummyIface ? { manage_dummy_iface: true } : {}),
+      ...(loopbackIps.length > 0 ? { loopback_ips: loopbackIps } : {}),
       sessions: serializedSessions,
     };
 
@@ -447,6 +477,8 @@ export default function NodeDetailClient({
       router_id: config.router_id,
       prefixes: nextPrefixes,
       communities: config.communities,
+      ...(manageDummyIface ? { manage_dummy_iface: true } : {}),
+      ...(loopbackIps.length > 0 ? { loopback_ips: loopbackIps } : {}),
       sessions: config.sessions.map((s) => {
         const meta = s as RawConfigSession;
         const role = asSessionRole(meta.role);
@@ -481,6 +513,91 @@ export default function NodeDetailClient({
         : t("prefix_announced_toast", { prefix, revision: String(res.data.revision) })
     );
     router.refresh();
+  }
+
+  async function persistLoopbackIps(
+    nextIps: string[],
+    options?: { added?: string; nextEnabled?: boolean; toggled?: boolean }
+  ) {
+    if (!config || !config.asn || !config.router_id || config.sessions.length === 0) {
+      toast.error(t("prefix_toggle_need_session"));
+      return false;
+    }
+
+    const effectiveEnabled = options?.nextEnabled ?? manageDummyIface;
+
+    const payload = {
+      asn: config.asn,
+      router_id: config.router_id,
+      prefixes: splitLinesOrCommas(prefixesText),
+      communities: config.communities,
+      ...(effectiveEnabled ? { manage_dummy_iface: true } : {}),
+      ...(nextIps.length > 0 ? { loopback_ips: nextIps } : {}),
+      sessions: config.sessions.map((s) => {
+        const meta = s as RawConfigSession;
+        const role = asSessionRole(meta.role);
+        const provider = typeof meta.provider === "string" ? meta.provider.trim() : "";
+        return {
+          name: s.name,
+          neighbor_ip: s.neighbor_ip,
+          neighbor_asn: s.neighbor_asn ?? config.asn,
+          multihop: s.multihop,
+          password: "",
+          ...(role ? { role } : {}),
+          ...(provider ? { provider } : {}),
+          ...(s.source_address ? { source_address: s.source_address } : {}),
+          ...(s.next_hop_self ? { next_hop_self: true } : {}),
+          ...(s.rr_client ? { rr_client: true } : {}),
+        };
+      }),
+    };
+
+    setLoopbackBusy(true);
+    const res = await call(`/api/v1/admin/nodes/${node.id}/desired`, "PUT", payload);
+    setLoopbackBusy(false);
+    if (!res.ok) {
+      toast.error(res.message ?? tErr("SERVICE_UNAVAILABLE"));
+      return false;
+    }
+
+    const saved = Array.isArray((res.data.desired as RawNodeConfig | undefined)?.loopback_ips)
+      ? ((res.data.desired as RawNodeConfig).loopback_ips ?? nextIps)
+      : nextIps;
+    setLoopbackIps(saved);
+    setManageDummyIface(effectiveEnabled);
+    if (options?.toggled) {
+      toast.ok(
+        effectiveEnabled
+          ? t("loopback_enabled_toast", { revision: String(res.data.revision) })
+          : t("loopback_disabled_toast", { revision: String(res.data.revision) })
+      );
+    } else if (options?.added) {
+      toast.ok(t("loopback_added_toast", { ip: options.added, revision: String(res.data.revision) }));
+    } else {
+      toast.ok(t("loopback_removed_toast", { revision: String(res.data.revision) }));
+    }
+    router.refresh();
+    return true;
+  }
+
+  async function toggleDummyIface() {
+    await persistLoopbackIps(loopbackIps, { nextEnabled: !manageDummyIface, toggled: true });
+  }
+
+  async function addLoopbackIp(event: React.FormEvent) {
+    event.preventDefault();
+    const cleaned = normalizeHostInput(loopbackInput);
+    if (!cleaned) return;
+    if (loopbackIps.includes(cleaned)) {
+      setLoopbackInput("");
+      return;
+    }
+    const ok = await persistLoopbackIps([...loopbackIps, cleaned], { added: cleaned });
+    if (ok) setLoopbackInput("");
+  }
+
+  async function removeLoopbackIp(target: string) {
+    await persistLoopbackIps(loopbackIps.filter((item) => item !== target));
   }
 
   async function confirmRevoke() {
@@ -811,6 +928,7 @@ export default function NodeDetailClient({
                   />
                 </label>
               </div>
+              <LocationPicker value={location} onChange={setLocation} />
               <div className="row" style={{ justifyContent: "flex-end" }}>
                 <button type="submit" className="btn btn-secondary" disabled={savingLoc}>
                   {savingLoc && <span className="spinner" aria-hidden="true" />}
@@ -1262,6 +1380,110 @@ export default function NodeDetailClient({
                 })}
               </div>
             )}
+          </section>
+
+          <section className="card card-flush">
+            <div className="list-item" style={{ gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <h2>{t("loopback_heading")}</h2>
+                <p className="muted" style={{ marginTop: 4, fontSize: 12.5 }}>
+                  {t("loopback_desc")}
+                </p>
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <span className={`pill ${manageDummyIface ? "pill-ok" : ""}`}>
+                  <span
+                    className={`dot ${manageDummyIface ? "dot-ok dot-live" : ""}`}
+                    aria-hidden="true"
+                  />
+                  {manageDummyIface
+                    ? t("loopback_state_enabled")
+                    : t("loopback_state_disabled")}
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${manageDummyIface ? "btn-secondary" : "btn-success"}`}
+                    disabled={loopbackBusy}
+                    onClick={toggleDummyIface}
+                  >
+                    {loopbackBusy && <span className="spinner" aria-hidden="true" />}
+                    {manageDummyIface
+                      ? t("loopback_action_disable")
+                      : t("loopback_action_enable")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div style={{ padding: "14px 18px" }} className="stack">
+              {loopbackIps.length > 0 ? (
+                <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                  {loopbackIps.map((ip) => {
+                    const isV6 = ip.includes(":");
+                    const displayIp = formatHostDisplay(ip);
+                    return (
+                      <span
+                        key={ip}
+                        className="tag row"
+                        title={ip}
+                        style={{ gap: 6, paddingRight: isAdmin ? 6 : undefined }}
+                      >
+                        <span
+                          className="pill"
+                          style={{
+                            fontSize: 10,
+                            padding: "1px 6px",
+                            minHeight: 0,
+                          }}
+                        >
+                          {isV6 ? "v6" : "v4"}
+                        </span>
+                        <span className="mono">{displayIp}</span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            aria-label={t("loopback_remove_aria", { ip: displayIp })}
+                            disabled={loopbackBusy}
+                            onClick={() => removeLoopbackIp(ip)}
+                            style={{ padding: 2 }}
+                          >
+                            <Icon name="x" size={12} />
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="muted" style={{ fontSize: 12.5 }}>
+                  {t("loopback_empty")}
+                </p>
+              )}
+
+              {isAdmin && (
+                <form onSubmit={addLoopbackIp} className="row" style={{ gap: 8 }}>
+                  <input
+                    className="input input-mono"
+                    style={{ maxWidth: 320 }}
+                    required
+                    placeholder={t("loopback_placeholder")}
+                    value={loopbackInput}
+                    onChange={(e) => setLoopbackInput(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-secondary" disabled={loopbackBusy}>
+                    {loopbackBusy && <span className="spinner" aria-hidden="true" />}
+                    <Icon name="plus" size={14} />
+                    {t("loopback_add_button")}
+                  </button>
+                </form>
+              )}
+
+              <div className="notice" style={{ fontSize: 12.5 }}>
+                <Icon name="shield" size={15} />
+                <span>{t("loopback_optin_note")}</span>
+              </div>
+            </div>
           </section>
 
           {prefixRequests.length > 0 && (

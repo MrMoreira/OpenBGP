@@ -168,6 +168,42 @@ func validateDesired(d *Desired) error {
 		}
 		seenCommunities[normalized] = struct{}{}
 	}
+
+	if len(d.LoopbackIPs) > 64 {
+		return fail(codeConfigInvalid, "too many loopback IPs (max 64)")
+	}
+	if len(d.LoopbackIPs) > 0 {
+		allowedPrefixes := make([]netip.Prefix, 0, len(d.Prefixes))
+		for _, raw := range d.Prefixes {
+			if p, err := netip.ParsePrefix(raw); err == nil {
+				allowedPrefixes = append(allowedPrefixes, p)
+			}
+		}
+		seenLoopbacks := make(map[string]struct{}, len(d.LoopbackIPs))
+		for _, raw := range d.LoopbackIPs {
+			prefix, err := isSingleHostCIDR(raw)
+			if err != nil {
+				return err
+			}
+			canonical := prefix.String()
+			if _, exists := seenLoopbacks[canonical]; exists {
+				return fail(codeConfigInvalid, "duplicate loopback IP: %s", raw)
+			}
+			contained := false
+			for _, allowed := range allowedPrefixes {
+				if prefix.Addr().Is4() == allowed.Addr().Is4() &&
+					allowed.Contains(prefix.Addr()) &&
+					prefix.Bits() >= allowed.Bits() {
+					contained = true
+					break
+				}
+			}
+			if !contained {
+				return fail(codeConfigInvalid, "loopback IP is not contained in any announced prefix: %s", raw)
+			}
+			seenLoopbacks[canonical] = struct{}{}
+		}
+	}
 	return nil
 }
 

@@ -17,6 +17,8 @@ export type DesiredInput = {
   asn: number;
   router_id: string;
   prefixes: string[];
+  loopback_ips?: string[];
+  manage_dummy_iface?: boolean;
   communities: string[];
   sessions: Array<{
     name: string;
@@ -248,12 +250,90 @@ export function isValidIpv4(value: unknown): value is string {
   return typeof value === "string" && parseIpv4(value) !== null;
 }
 
+// Parses a validated array of public unicast host CIDRs (/32 IPv4 or /128 IPv6).
+export function parseLoopbackIps(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 64) return null;
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") return null;
+    const trimmed = item.trim();
+    const [addressText, lengthText, ...extra] = trimmed.split("/");
+    if (extra.length || !lengthText) return null;
+
+    if (addressText.includes(":")) {
+      if (lengthText !== "128") return null;
+      const address = parseIpv6(addressText);
+      if (address === null || isDeniedIpv6Prefix(address, 128)) return null;
+      const canonical = `${formatIpv6(address)}/128`;
+      if (seen.has(canonical)) return null;
+      result.push(canonical);
+      seen.add(canonical);
+    } else {
+      if (lengthText !== "32") return null;
+      const address = parseIpv4(addressText);
+      if (address === null || isDeniedIpv4Prefix(address, 32)) return null;
+      const canonical = `${addressText}/32`;
+      if (seen.has(canonical)) return null;
+      result.push(canonical);
+      seen.add(canonical);
+    }
+  }
+  return result;
+}
+
+// Checks whether a single host CIDR (/32 IPv4 or /128 IPv6) falls inside at least one
+// authorized prefix of the same address family.
+export function isHostCidrWithinPrefixes(hostCidr: string, prefixes: string[]): boolean {
+  const [hostAddrText, hostLenText, ...hostExtra] = hostCidr.trim().split("/");
+  if (hostExtra.length || !hostLenText) return false;
+
+  if (hostAddrText.includes(":")) {
+    if (hostLenText !== "128") return false;
+    const hostAddr = parseIpv6(hostAddrText);
+    if (hostAddr === null || isDeniedIpv6Prefix(hostAddr, 128)) return false;
+    return prefixes.some((prefix) => {
+      const [pAddrText, pLenText, ...pExtra] = prefix.trim().split("/");
+      if (pExtra.length || !pLenText || !pAddrText.includes(":")) return false;
+      if (!/^(0|[1-9][0-9]{0,2})$/.test(pLenText)) return false;
+      const pLen = Number(pLenText);
+      if (pLen > 128) return false;
+      const pAddr = parseIpv6(pAddrText);
+      if (pAddr === null) return false;
+      const [pStart, pEnd] = networkRangeIpv6(pAddr, pLen);
+      return hostAddr >= pStart && hostAddr <= pEnd;
+    });
+  }
+
+  if (hostLenText !== "32") return false;
+  const hostAddr = parseIpv4(hostAddrText);
+  if (hostAddr === null || isDeniedIpv4Prefix(hostAddr, 32)) return false;
+  return prefixes.some((prefix) => {
+    const [pAddrText, pLenText, ...pExtra] = prefix.trim().split("/");
+    if (pExtra.length || !pLenText || pAddrText.includes(":")) return false;
+    if (!/^(0|[1-9]|[12][0-9]|3[0-2])$/.test(pLenText)) return false;
+    const pLen = Number(pLenText);
+    const pAddr = parseIpv4(pAddrText);
+    if (pAddr === null) return false;
+    const [pStart, pEnd] = networkRangeIpv4(pAddr, pLen);
+    return hostAddr >= pStart && hostAddr <= pEnd;
+  });
+}
+
 export function parseDesired(value: unknown): DesiredInput | null {
-  if (!record(value) || !onlyKeys(value, ["asn", "router_id", "prefixes", "communities", "sessions"])) return null;
+  if (!record(value) || !onlyKeys(value, ["asn", "router_id", "prefixes", "loopback_ips", "manage_dummy_iface", "communities", "sessions"])) return null;
   if (!Number.isInteger(value.asn) || Number(value.asn) < 1 || Number(value.asn) > 4294967295) return null;
   if (typeof value.router_id !== "string" || parseIpv4(value.router_id) === null) return null;
   const prefixes = parsePrefixes(value.prefixes, true);
   if (!prefixes) return null;
+  let loopbackIps: string[] = [];
+  if (value.loopback_ips !== undefined) {
+    const parsedLoopbacks = parseLoopbackIps(value.loopback_ips);
+    if (!parsedLoopbacks) return null;
+    loopbackIps = parsedLoopbacks;
+  }
+  const manageDummyIface = value.manage_dummy_iface ?? false;
+  if (typeof manageDummyIface !== "boolean") return null;
   if (!Array.isArray(value.communities) || value.communities.length > 128) return null;
   if (!Array.isArray(value.sessions) || value.sessions.length < 1 || value.sessions.length > 64) return null;
 
@@ -348,7 +428,15 @@ export function parseDesired(value: unknown): DesiredInput | null {
     names.add(name);
   }
 
-  return { asn: Number(value.asn), router_id: value.router_id, prefixes, communities, sessions };
+  return {
+    asn: Number(value.asn),
+    router_id: value.router_id,
+    prefixes,
+    ...(loopbackIps.length > 0 ? { loopback_ips: loopbackIps } : {}),
+    ...(manageDummyIface ? { manage_dummy_iface: true } : {}),
+    communities,
+    sessions,
+  };
 }
 
 export function parseSessionStates(value: unknown): Array<{ name: string; code: string }> | null {

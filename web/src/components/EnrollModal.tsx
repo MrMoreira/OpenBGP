@@ -1,5 +1,6 @@
 "use client";
 
+import { LocationPicker } from "./Location";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -231,6 +232,7 @@ export default function EnrollModal({ open, onClose, appUrl }: Props) {
           />
           <span className="hint">{tNodes("enroll_location_hint")}</span>
         </label>
+<LocationPicker value={location} onChange={setLocation} />
 
         {isInsecureHttp && (
           <div className="notice notice-warn">
